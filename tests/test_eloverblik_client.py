@@ -884,3 +884,77 @@ def test_get_json_on_a_closed_client_raises_runtime_error() -> None:
 
     with pytest.raises(RuntimeError):
         client.get_json("GET", LISTING)
+
+
+# --- on_wait ---------------------------------------------------------------------
+
+
+def test_on_wait_is_forwarded_even_with_the_default_policy_substituted() -> None:
+    import inspect
+
+    service = EloverblikService()
+    count = {"n": 0}
+    waits: list[tuple[float, bool]] = []
+
+    def flaky(request: httpx.Request) -> httpx.Response:  # noqa: ARG001
+        count["n"] += 1
+        if count["n"] == 1:
+            return httpx.Response(503, headers={"Retry-After": "0"})
+        return httpx.Response(200, json={"result": []})
+
+    service.overrides["meteringpoints"] = flaky
+    client = EloverblikClient(
+        ELOVERBLIK_REFRESH_TOKEN,
+        policy=None,
+        on_wait=lambda s, h: waits.append((s, h)),
+        transport=httpx.MockTransport(service),
+    )
+    with client:
+        client.get_json("GET", LISTING)
+    assert waits == [(0.0, True)]
+
+    param = inspect.signature(EloverblikClient.__init__).parameters["on_wait"]
+    assert param.kind is inspect.Parameter.KEYWORD_ONLY
+    assert param.default is None
+    with pytest.raises(TypeError):
+        EloverblikClient("t", None, 30.0, 2, None, print)  # type: ignore[misc]
+
+
+def test_a_401_token_refresh_is_not_a_wait() -> None:
+    service = EloverblikService()
+    waits: list[tuple[float, bool]] = []
+    client = EloverblikClient(
+        ELOVERBLIK_REFRESH_TOKEN,
+        policy=INSTANT,
+        on_wait=lambda s, h: waits.append((s, h)),
+        transport=httpx.MockTransport(service),
+    )
+    with client:
+        client.get_json("GET", LISTING)
+        service.expire_access()
+        client.get_json("GET", LISTING)
+    assert service.token_calls == 2
+    assert waits == []
+
+
+def test_a_503_on_the_token_endpoint_reports_one_wait() -> None:
+    service = EloverblikService()
+    count = {"n": 0}
+    waits: list[tuple[float, bool]] = []
+
+    def wrapper(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/token"):
+            count["n"] += 1
+            if count["n"] == 1:
+                return httpx.Response(503)
+        return service(request)
+
+    client = EloverblikClient(
+        ELOVERBLIK_REFRESH_TOKEN,
+        policy=INSTANT,
+        on_wait=lambda s, h: waits.append((s, h)),
+        transport=httpx.MockTransport(wrapper),
+    )
+    with client:
+        client.get_json("GET", LISTING)
+    assert waits == [(0.0, False)]

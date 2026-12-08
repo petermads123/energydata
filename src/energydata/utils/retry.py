@@ -1,6 +1,7 @@
 """Send HTTP requests with retries, exponential backoff and server holdoffs."""
 
 import asyncio
+import contextlib
 import math
 import random
 import re
@@ -21,6 +22,10 @@ RETRY_EXCEPTIONS: tuple[type[Exception], ...] = (
 DEFAULT_TIMEOUT: float = 30.0
 
 type HoldoffFn = Callable[[httpx.Response], float | None]
+type WaitFn = Callable[[float, bool], None]
+"""Called with `(seconds, holdoff)` just before a retry wait; `holdoff` is true when
+the server asked for the wait (`holdoff_reader` or `Retry-After`) and false for the
+client's own backoff."""
 
 _SECONDS = re.compile(r"[0-9]+(\.[0-9]+)?")
 
@@ -235,13 +240,13 @@ def _holdoff(policy: RetryPolicy, response: httpx.Response) -> float | None:
     return retry_after_seconds(response)
 
 
-def _retry_delay(
+def _retry_wait(
     attempt: int,
     policy: RetryPolicy,
     response: httpx.Response | None,
     exception: Exception | None,
-) -> float:
-    """Decide how long to wait after a retryable outcome, or give up.
+) -> tuple[float, bool]:
+    """Decide how long to wait after a retryable outcome, and why, or give up.
 
     Shared by the sync and async wrappers so both decide identically.
 
@@ -252,7 +257,8 @@ def _retry_delay(
         exception: The transport error, or `None` after a retryable status.
 
     Returns:
-        Seconds to sleep before the next attempt.
+        Seconds to sleep before the next attempt, and whether the server asked
+        for that wait (true) or it is the client's own backoff (false).
 
     Raises:
         RetriesExhaustedError: If that was the last attempt.
@@ -267,8 +273,16 @@ def _retry_delay(
                 raise HoldoffTooLongError(
                     attempt, response, holdoff, policy.max_holdoff
                 )
-            return holdoff
-    return backoff_delay(attempt, policy)
+            return holdoff, True
+    return backoff_delay(attempt, policy), False
+
+
+def _notify_wait(on_wait: WaitFn | None, delay: float, holdoff: bool) -> None:
+    """Tell `on_wait` about a wait; a failing callback never fails the request."""
+    if on_wait is None:
+        return
+    with contextlib.suppress(Exception):  # a notice must never fail a request
+        on_wait(delay, holdoff)
 
 
 def request_with_retry(
@@ -283,6 +297,7 @@ def request_with_retry(
     json: object = None,
     timeout: float | None = None,
     sleep: Callable[[float], None] = time.sleep,
+    on_wait: WaitFn | None = None,
 ) -> httpx.Response:
     """Send a request, retrying transient failures.
 
@@ -301,6 +316,8 @@ def request_with_retry(
         json: A JSON-serialisable request body.
         timeout: Per-request timeout in seconds, when not `None`.
         sleep: Called with the seconds to wait between attempts.
+        on_wait: Called with `(seconds, holdoff)` just before each `sleep`, once
+            per wait; an `Exception` it raises is ignored.
 
     Returns:
         The first 2xx response.
@@ -334,12 +351,13 @@ def request_with_retry(
                     **options,  # type: ignore[arg-type]  # only `timeout` is ever set
                 )
             except RETRY_EXCEPTIONS as exc:
-                delay = _retry_delay(attempt, policy, None, exc)
+                delay, holdoff = _retry_wait(attempt, policy, None, exc)
             else:
                 if response.status_code not in RETRY_STATUSES:
                     response.raise_for_status()
                     return response
-                delay = _retry_delay(attempt, policy, response, None)
+                delay, holdoff = _retry_wait(attempt, policy, response, None)
+            _notify_wait(on_wait, delay, holdoff)
             sleep(delay)
             attempt += 1
     finally:
@@ -359,6 +377,7 @@ async def async_request_with_retry(
     json: object = None,
     timeout: float | None = None,
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    on_wait: WaitFn | None = None,
 ) -> httpx.Response:
     """Send a request asynchronously, retrying transient failures.
 
@@ -377,6 +396,8 @@ async def async_request_with_retry(
         json: A JSON-serialisable request body.
         timeout: Per-request timeout in seconds, when not `None`.
         sleep: Awaited with the seconds to wait between attempts.
+        on_wait: Called (not awaited) with `(seconds, holdoff)` just before each
+            `sleep`, once per wait; an `Exception` it raises is ignored.
 
     Returns:
         The first 2xx response.
@@ -410,12 +431,13 @@ async def async_request_with_retry(
                     **options,  # type: ignore[arg-type]  # only `timeout` is ever set
                 )
             except RETRY_EXCEPTIONS as exc:
-                delay = _retry_delay(attempt, policy, None, exc)
+                delay, holdoff = _retry_wait(attempt, policy, None, exc)
             else:
                 if response.status_code not in RETRY_STATUSES:
                     response.raise_for_status()
                     return response
-                delay = _retry_delay(attempt, policy, response, None)
+                delay, holdoff = _retry_wait(attempt, policy, response, None)
+            _notify_wait(on_wait, delay, holdoff)
             await sleep(delay)
             attempt += 1
     finally:
@@ -446,6 +468,20 @@ def main() -> None:
     print(f"attempts: {seen}")
     print(f"slept: {slept} (the server's Retry-After, not the backoff)")
     print(f"result: {response.status_code} {response.json()}")
+
+    # on_wait sees every wait with its kind: True for the server's Retry-After.
+    waits: list[tuple[float, bool]] = []
+
+    def note_wait(seconds: float, holdoff: bool) -> None:
+        waits.append((seconds, holdoff))
+
+    answers = [503, 200]
+    seen.clear()
+    slept.clear()
+    request_with_retry(
+        method, url, client=client, policy=policy, sleep=slept.append, on_wait=note_wait
+    )
+    print(f"waits: {waits}")
 
     # A 404 is not transient: raised on the first attempt, never retried.
     answers = [404]
