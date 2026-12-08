@@ -312,3 +312,12 @@ Implemented per plan, no deviations. ruff, ruff format, mypy clean; the five exi
 - `utils`: re-exports `WaitFn`.
 - `ApiClient.__init__(..., transport=None, on_wait: WaitFn | None = None) -> None`: stored and forwarded by `request_response` (never `sleep=`).
 - `EnergiDataServiceClient.__init__`, `MinStroemClient.__init__`, `EloverblikClient.__init__`: keyword-only `on_wait: WaitFn | None = None`, passed to `ApiClient`.
+
+## 4. Verify
+
+`ruff format`, `ruff check --fix`, `ruff format --check`, `ruff check` and `mypy` were run from the repo root. All were clean on the first run and no fixes were needed.
+
+Review units:
+1. Retry wrappers: `WaitFn`, `request_with_retry` and `async_request_with_retry` (`on_wait`) in `utils.retry`.
+2. `ApiClient` and the `utils` re-export.
+3. The three source clients.

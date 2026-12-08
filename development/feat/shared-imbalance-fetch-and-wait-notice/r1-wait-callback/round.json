@@ -18,5 +18,5 @@
   ],
   "attempt": 0,
   "question": "",
-  "note": "on_wait implemented in retry wrappers, ApiClient and three clients; gate green"
+  "note": "verify: ruff and mypy clean, no fixes needed"
 }
