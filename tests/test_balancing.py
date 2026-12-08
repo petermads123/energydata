@@ -1,4 +1,7 @@
 import asyncio
+import copy
+import dataclasses
+import re
 from collections.abc import Callable, Sequence
 from datetime import timedelta
 from typing import Any
@@ -13,14 +16,18 @@ from pandas.testing import assert_frame_equal
 from energydata.energidataservice import (
     EnergiDataServiceClient,
     EnergiDataServiceError,
+    ImbalanceMarketPrices,
     _markets,
+    balancing,
     get_afrr_energy_prices,
     get_imbalance_direction,
+    get_imbalance_market_prices,
     get_imbalance_prices,
+    get_mfrr_capacity_prices,
     get_mfrr_energy_prices,
     get_mfrr_marginal_prices,
 )
-from energydata.utils import BiddingZone, TimeLike
+from energydata.utils import BIDDING_ZONES, BiddingZone, TimeLike
 
 CPH = "Europe/Copenhagen"
 DAY = "2026-09-15"
@@ -794,3 +801,589 @@ def test_new_getters_refuse_what_the_other_balancing_getters_refuse(
         getter("2026-09-16", "2026-09-15")
     with pytest.raises(ValueError):
         getter(f"{DAY}T23:50")
+
+
+# --- get_imbalance_market_prices ----------------------------------------------
+
+type Zones = BiddingZone | Sequence[BiddingZone]
+_FIELDS = {
+    "TimeUTC",
+    "PriceArea",
+    "ImbalancePriceEUR",
+    "aFRRUpMW",
+    "aFRRDownMW",
+    "aFRRVWAUpEUR",
+    "aFRRVWADownEUR",
+    "DominatingDirection",
+    "mFRRMarginalPriceUpEUR",
+    "mFRRMarginalPriceDownEUR",
+}
+
+
+def _full_quarter(utc: str, zone: str, **fields: float | None) -> dict[str, Any]:
+    """An ImbalancePrice record carrying all ten fields the shared fetch asks for."""
+    base: dict[str, Any] = {
+        "DominatingDirection": 1,
+        "mFRRMarginalPriceUpEUR": 20.0,
+        "mFRRMarginalPriceDownEUR": 3.0,
+    }
+    return _quarter(utc, zone, **{**base, **fields})
+
+
+def _assert_matches(
+    service: MarketsService,
+    start: TimeLike,
+    end: TimeLike | None = None,
+    zones: Zones = BIDDING_ZONES,
+) -> ImbalanceMarketPrices:
+    """Call the new function and the four getters on one client; compare each."""
+    with service.client() as client:
+        result = get_imbalance_market_prices(start, end, zones, client=client)
+        assert_frame_equal(
+            result.imbalance, get_imbalance_prices(start, end, zones, client=client)
+        )
+        assert_frame_equal(
+            result.afrr_energy,
+            get_afrr_energy_prices(start, end, zones, client=client),
+        )
+        assert_frame_equal(
+            result.direction, get_imbalance_direction(start, end, zones, client=client)
+        )
+        assert_frame_equal(
+            result.mfrr_marginal,
+            get_mfrr_marginal_prices(start, end, zones, client=client),
+        )
+    return result
+
+
+def _frames(result: ImbalanceMarketPrices) -> list[pd.DataFrame]:
+    return [
+        result.imbalance,
+        result.afrr_energy,
+        result.direction,
+        result.mfrr_marginal,
+    ]
+
+
+def test_market_prices_equal_the_four_getters_on_the_fixture_day(
+    markets_service: MarketsService,
+) -> None:
+    result = _assert_matches(markets_service, DAY)
+
+    assert [len(f) for f in _frames(result)] == [96] * 4
+
+
+def test_market_prices_equal_the_four_getters_over_several_days(
+    markets_service: MarketsService,
+) -> None:
+    result = _assert_matches(markets_service, "2026-09-15", "2026-10-07")
+
+    assert [len(f) for f in _frames(result)] == [22 * 96] * 4
+
+
+@pytest.mark.parametrize("zones", ["DK2", ["DK2", "DK1"], ("DK1",), ["DK1", "DK2"]])
+def test_market_prices_keep_the_zone_subset_and_order(
+    markets_service: MarketsService, zones: Zones
+) -> None:
+    result = _assert_matches(markets_service, DAY, None, zones)
+
+    expected = [zones] if isinstance(zones, str) else list(zones)
+    assert result.direction.columns.tolist() == expected
+    assert not isinstance(result.direction.columns, pd.MultiIndex)
+    assert result.imbalance.columns.get_level_values(0).unique().tolist() == expected
+
+
+def test_market_prices_end_none_gives_a_day_for_a_date_and_a_slot_for_a_time(
+    markets_service: MarketsService,
+) -> None:
+    day = _assert_matches(markets_service, DAY)
+    slot = _assert_matches(markets_service, LAST)
+
+    assert [len(f) for f in _frames(day)] == [96] * 4
+    assert [len(f) for f in _frames(slot)] == [1] * 4
+
+
+@pytest.mark.parametrize(
+    ("day", "next_day", "rows"),
+    [("2026-03-29", "2026-03-30", 92), ("2026-10-25", "2026-10-26", 100)],
+)
+def test_market_prices_on_a_clock_change_day_are_all_nan_and_full_shape(
+    day: str, next_day: str, rows: int
+) -> None:
+    service = MarketsService({"ImbalancePrice": []})
+
+    result = _assert_matches(service, day, next_day)
+
+    assert [len(f) for f in _frames(result)] == [rows] * 4
+    assert all(f.isna().all().all() for f in _frames(result))
+
+
+def test_market_prices_put_a_repeated_autumn_hour_record_where_the_getters_do() -> None:
+    records = [
+        _full_quarter("2026-10-24T22:15:00", "DK2", ImbalancePriceEUR=11.0),
+        _full_quarter("2026-10-25T00:15:00", "DK2", ImbalancePriceEUR=22.0),
+        _full_quarter("2026-10-25T01:15:00", "DK2", ImbalancePriceEUR=33.0),
+    ]
+    service = MarketsService({"ImbalancePrice": records})
+
+    result = _assert_matches(service, "2026-10-25", "2026-10-26")
+
+    assert len(result.imbalance) == 100
+    assert result.imbalance[("DK2", "up")].dropna().tolist() == [11.0, 22.0, 33.0]
+    assert result.imbalance[("DK1", "up")].isna().all()
+
+
+def test_market_prices_before_the_dataset_are_nan_and_still_requested() -> None:
+    service = MarketsService({"ImbalancePrice": []})
+
+    result = _assert_matches(service, "2025-03-03")
+
+    assert all(f.isna().all().all() for f in _frames(result))
+    assert len(service.requests) > 0
+
+
+def test_market_prices_across_the_dataset_start_are_nan_before_and_valued_after() -> (
+    None
+):
+    records = [_full_quarter("2025-03-04T10:00:00", "DK2")]
+    service = MarketsService({"ImbalancePrice": records})
+
+    result = _assert_matches(service, "2025-03-03", "2025-03-05")
+
+    assert len(result.imbalance) == 192
+    assert result.imbalance.iloc[0].isna().all()
+    assert result.imbalance[("DK2", "up")].notna().sum() == 1
+
+
+def test_market_prices_afrr_gate_masks_only_the_afrr_frame_per_zone() -> None:
+    slot = "2026-09-15T21:30:00"
+    records = [
+        _full_quarter(slot, "DK1", aFRRUpMW=0.0),
+        _full_quarter(slot, "DK2", aFRRDownMW=0.0),
+    ]
+    service = MarketsService({"ImbalancePrice": records})
+
+    result = _assert_matches(service, DAY)
+
+    assert np.isnan(_row(result.afrr_energy, "2026-09-15T23:30")).tolist() == [
+        True,
+        False,
+        False,
+        True,
+    ]
+    assert _row(result.imbalance, "2026-09-15T23:30") == [1.0] * 4
+    assert _row(result.direction, "2026-09-15T23:30") == [1.0, 1.0]
+    assert _row(result.mfrr_marginal, "2026-09-15T23:30") == [20.0, 3.0, 20.0, 3.0]
+
+
+def test_market_prices_afrr_gate_on_the_fixture_zero_volume_quarter(
+    markets_service: MarketsService,
+) -> None:
+    result = _assert_matches(markets_service, DAY)
+
+    zero = [
+        z
+        for z in ("DK1", "DK2")
+        if _fixture_quarter(markets_service, z)["aFRRUpMW"] == 0
+    ]
+    for zone in zero:
+        assert np.isnan(_row(result.afrr_energy, LAST)[COLUMNS.index((zone, "up"))])
+        assert not np.isnan(_row(result.imbalance, LAST)[COLUMNS.index((zone, "up"))])
+
+
+def test_market_prices_leave_afrr_unmasked_where_the_volume_is_null() -> None:
+    records = [
+        _full_quarter("2026-09-15T21:30:00", "DK1", aFRRUpMW=None),
+        _full_quarter(
+            "2026-09-15T21:30:00", "DK2", ImbalancePriceEUR=None, aFRRDownMW=None
+        ),
+    ]
+    service = MarketsService({"ImbalancePrice": records})
+
+    result = _assert_matches(service, DAY)
+
+    assert _row(result.afrr_energy, "2026-09-15T23:30") == [10.0, 5.0, 10.0, 5.0]
+    assert np.isnan(_row(result.imbalance, "2026-09-15T23:30")).tolist() == [
+        False,
+        False,
+        True,
+        True,
+    ]
+
+
+def test_market_prices_keep_negative_zero_and_large_values_as_the_getters_do() -> None:
+    records = [
+        _full_quarter("2026-09-15T21:15:00", "DK1", ImbalancePriceEUR=-50.0),
+        _full_quarter("2026-09-15T21:30:00", "DK1", ImbalancePriceEUR=0.0),
+        _full_quarter("2026-09-15T21:45:00", "DK1", ImbalancePriceEUR=1e9),
+    ]
+    service = MarketsService({"ImbalancePrice": records})
+
+    result = _assert_matches(service, DAY, None, "DK1")
+
+    assert result.imbalance[("DK1", "up")].dropna().tolist() == [-50.0, 0.0, 1e9]
+
+
+def test_market_prices_with_records_for_one_zone_keep_both_zones_as_columns() -> None:
+    service = MarketsService(
+        {"ImbalancePrice": [_full_quarter("2026-09-15T21:30:00", "DK2")]}
+    )
+
+    result = _assert_matches(service, DAY)
+
+    assert result.direction.columns.tolist() == ["DK1", "DK2"]
+    assert result.direction["DK1"].isna().all()
+    assert result.imbalance.columns.tolist() == COLUMNS
+
+
+# --- request shape ---
+
+
+@pytest.mark.parametrize("zones", [None, ["DK2"]])
+def test_market_prices_make_one_request_with_the_ten_fields(
+    markets_service: MarketsService, zones: Zones | None
+) -> None:
+    with markets_service.client() as client:
+        if zones is None:
+            get_imbalance_market_prices(DAY, client=client)
+        else:
+            get_imbalance_market_prices(DAY, bidding_zones=zones, client=client)
+
+    assert markets_service.datasets() == ["ImbalancePrice"]
+    columns = markets_service.params()["columns"].split(",")
+    assert columns[:2] == ["TimeUTC", "PriceArea"]
+    assert len(columns) == len(set(columns)) == len(_FIELDS)
+    assert set(columns) == _FIELDS
+    assert markets_service.filters() == {"PriceArea": zones or ["DK1", "DK2"]}
+
+
+def test_market_prices_make_one_request_per_window_not_per_market(
+    markets_service: MarketsService,
+) -> None:
+    with markets_service.client() as whole:
+        expected = get_imbalance_market_prices(DAY, client=whole)
+    markets_service.requests.clear()
+
+    with markets_service.client(max_span=timedelta(hours=6)) as split:
+        result = get_imbalance_market_prices(DAY, client=split)
+
+    assert markets_service.datasets() == ["ImbalancePrice"] * 4
+    for got, want in zip(_frames(result), _frames(expected), strict=True):
+        assert_frame_equal(got, want)
+
+
+def test_market_prices_for_exactly_max_span_use_one_request_and_one_slot_more_two(
+    markets_service: MarketsService,
+) -> None:
+    with markets_service.client(max_span=timedelta(hours=6)) as client:
+        get_imbalance_market_prices(f"{DAY}T00:00", f"{DAY}T06:00", client=client)
+        assert len(markets_service.requests) == 1
+        markets_service.requests.clear()
+        get_imbalance_market_prices(f"{DAY}T00:00", f"{DAY}T06:15", client=client)
+        assert len(markets_service.requests) == 2
+
+
+def test_market_prices_for_one_slot_give_one_row_and_one_request(
+    markets_service: MarketsService,
+) -> None:
+    result = _assert_matches(markets_service, LAST)
+
+    assert [len(f) for f in _frames(result)] == [1] * 4
+
+
+def test_single_market_requests_do_not_repeat_columns(
+    markets_service: MarketsService,
+) -> None:
+    with markets_service.client() as client:
+        get_mfrr_capacity_prices(DAY, include_volumes=True, client=client)
+        get_imbalance_prices(DAY, client=client)
+
+    for request in markets_service.requests:
+        columns = request.url.params["columns"].split(",")
+        assert len(columns) == len(set(columns))
+
+
+# --- result type ---
+
+
+def test_market_prices_result_is_a_frozen_dataclass_with_ordered_fields(
+    markets_service: MarketsService,
+) -> None:
+    with markets_service.client() as client:
+        result = get_imbalance_market_prices(DAY, client=client)
+        other = get_imbalance_market_prices(DAY, client=client)
+
+    assert isinstance(result, ImbalanceMarketPrices)
+    assert [f.name for f in dataclasses.fields(ImbalanceMarketPrices)] == [
+        "imbalance",
+        "afrr_energy",
+        "direction",
+        "mfrr_marginal",
+    ]
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        result.imbalance = result.direction  # type: ignore[misc]  # frozen under test
+    assert result == result  # noqa: PLR0124 - identity equality must not raise
+    assert result != other
+
+
+def test_market_prices_names_are_the_balancing_objects() -> None:
+    assert ImbalanceMarketPrices is balancing.ImbalanceMarketPrices
+    assert get_imbalance_market_prices is balancing.get_imbalance_market_prices
+
+
+# --- input validation ---
+
+
+@pytest.mark.parametrize(
+    ("kwargs"),
+    [
+        {"start": "2026-09-16", "end": "2026-09-15"},
+        {"start": DAY, "end": DAY},
+        {"start": f"{DAY}T10:07"},
+        {"start": "not-a-date"},
+        {"start": "2026-03-29T02:30"},
+        {"start": DAY, "bidding_zones": "DK3"},
+        {"start": DAY, "bidding_zones": ["DK1", "DK1"]},
+        {"start": DAY, "bidding_zones": []},
+    ],
+)
+def test_market_prices_refuse_what_the_getters_refuse_before_any_request(
+    markets_service: MarketsService, kwargs: dict[str, Any]
+) -> None:
+    with pytest.raises(ValueError) as expected:
+        get_imbalance_prices(**kwargs)
+    markets_service.requests.clear()
+
+    with pytest.raises(ValueError, match=re.escape(str(expected.value))):
+        get_imbalance_market_prices(**kwargs)
+
+    assert markets_service.requests == []
+
+
+def test_market_prices_refuse_a_non_zone_like_the_getter(
+    markets_service: MarketsService,
+) -> None:
+    zones: Any = 5
+    with pytest.raises((ValueError, TypeError)) as expected:
+        get_imbalance_prices(DAY, bidding_zones=zones)
+
+    with pytest.raises(type(expected.value)):
+        get_imbalance_market_prices(DAY, bidding_zones=zones)
+
+    assert markets_service.requests == []
+
+
+# --- client ownership ---
+
+
+def test_market_prices_owned_client_is_made_and_closed_once(
+    markets_service: MarketsService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    owned = _Owned(markets_service)
+    monkeypatch.setattr(_markets, "EnergiDataServiceClient", owned)
+
+    result = get_imbalance_market_prices(DAY)
+
+    assert len(result.imbalance) == 96
+    assert [c.closed for c in owned.made] == [True]
+    assert len(markets_service.requests) == 1
+
+
+def test_market_prices_passed_client_is_left_open_and_reusable(
+    markets_service: MarketsService,
+) -> None:
+    client = markets_service.client()
+
+    get_imbalance_market_prices(DAY, client=client)
+
+    assert not client.closed
+    assert len(get_imbalance_market_prices(DAY, client=client).imbalance) == 96
+    client.close()
+
+
+def test_market_prices_closed_passed_client_raises_without_a_request(
+    markets_service: MarketsService,
+) -> None:
+    client = markets_service.client()
+    client.close()
+
+    with pytest.raises(RuntimeError):
+        get_imbalance_market_prices(DAY, client=client)
+
+    assert markets_service.requests == []
+
+
+# --- failures ---
+
+
+def test_market_prices_fail_with_a_400_and_close_the_owned_client(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    service = MarketsService(
+        {"ImbalancePrice": [_quarter("2026-09-15T21:30:00", "DK1")]}
+    )
+    owned = _Owned(service)
+    monkeypatch.setattr(_markets, "EnergiDataServiceClient", owned)
+
+    with pytest.raises(httpx.HTTPStatusError) as caught:
+        get_imbalance_market_prices(DAY)
+
+    assert caught.value.response.status_code == 400
+    assert [c.closed for c in owned.made] == [True]
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [{}, {"total": 1, "records": [5]}, {"total": 3, "records": []}],
+)
+def test_market_prices_raise_on_a_malformed_payload_and_close_the_owned_client(
+    markets_service: MarketsService,
+    monkeypatch: pytest.MonkeyPatch,
+    payload: dict[str, Any],
+) -> None:
+    owned = _Owned(markets_service)
+    monkeypatch.setattr(_markets, "EnergiDataServiceClient", owned)
+    markets_service.respond = lambda _r: httpx.Response(200, json=payload)
+
+    with pytest.raises(EnergiDataServiceError):
+        get_imbalance_market_prices(DAY)
+
+    assert [c.closed for c in owned.made] == [True]
+
+
+def test_market_prices_one_failing_window_fails_the_call_and_closes_the_client(
+    markets_service: MarketsService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    made: list[EnergiDataServiceClient] = []
+
+    def make() -> EnergiDataServiceClient:
+        client = markets_service.client(max_span=timedelta(hours=6))
+        made.append(client)
+        return client
+
+    monkeypatch.setattr(_markets, "EnergiDataServiceClient", make)
+    markets_service.respond = lambda r: (
+        httpx.Response(400, json={"message": "no"})
+        if r.url.params["start"] == "2026-09-15T10:00"
+        else None
+    )
+
+    with pytest.raises(httpx.HTTPStatusError):
+        get_imbalance_market_prices(DAY)
+
+    assert [c.closed for c in made] == [True]
+
+
+# --- purity ---
+
+
+def test_market_prices_do_not_mutate_the_records_and_repeat_exactly(
+    markets_service: MarketsService,
+) -> None:
+    before = copy.deepcopy(markets_service.data)
+
+    with markets_service.client() as client:
+        first = get_imbalance_market_prices(DAY, client=client)
+        second = get_imbalance_market_prices(DAY, client=client)
+
+    assert markets_service.data == before
+    for a, b in zip(_frames(first), _frames(second), strict=True):
+        assert_frame_equal(a, b)
+
+
+# --- the private shared path ---
+
+
+def test_get_many_refuses_markets_of_two_datasets_before_any_client_or_request(
+    markets_service: MarketsService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    made: list[object] = []
+
+    def make() -> EnergiDataServiceClient:
+        made.append(1)
+        return markets_service.client()
+
+    monkeypatch.setattr(_markets, "EnergiDataServiceClient", make)
+
+    with pytest.raises(ValueError, match="dataset"):
+        _markets._get_many(
+            [balancing._IMBALANCE, balancing._MFRR_ENERGY], DAY, None, None, False, None
+        )
+
+    assert made == []
+    assert markets_service.requests == []
+
+
+def test_get_many_refuses_an_empty_list_first_even_with_bad_period_and_zones(
+    markets_service: MarketsService,
+) -> None:
+    with pytest.raises(ValueError, match="at least one market"):
+        _markets._get_many([], "bad", None, "DK9", False, None)  # type: ignore[arg-type]  # refusal under test
+
+    assert markets_service.requests == []
+
+
+def test_get_many_reports_incompatibility_before_a_zone_error(
+    markets_service: MarketsService,
+) -> None:
+    with pytest.raises(ValueError, match="markets differ"):
+        _markets._get_many(
+            [balancing._IMBALANCE, balancing._MFRR_ENERGY],
+            DAY,
+            None,
+            "DK9",  # type: ignore[arg-type]  # the refusal under test
+            False,
+            None,
+        )
+
+    assert markets_service.requests == []
+
+
+@pytest.mark.parametrize(
+    ("name", "other"),
+    [
+        ("dataset", "Other"),
+        ("time_field", "HourUTC"),
+        ("resolution", timedelta(hours=1)),
+        ("zoned", False),
+        ("area", "DK1"),
+        ("extra_filters", {"ProductName": ["x"]}),
+        ("block_hours", 4),
+    ],
+)
+def test_check_compatible_names_each_differing_shared_fact(
+    name: str, other: object
+) -> None:
+    differing = dataclasses.replace(balancing._IMBALANCE, **{name: other})  # type: ignore[arg-type]  # field chosen by name
+
+    with pytest.raises(ValueError, match=f"markets differ in {name}"):
+        _markets._check_compatible([balancing._IMBALANCE, differing])
+
+
+@pytest.mark.parametrize("name", ["fields", "volume_fields", "activation_fields"])
+def test_check_compatible_allows_differing_field_maps(name: str) -> None:
+    differing = dataclasses.replace(balancing._IMBALANCE, **{name: {"up": "X"}})  # type: ignore[arg-type]  # field chosen by name
+
+    _markets._check_compatible([balancing._IMBALANCE, differing])
+
+
+def test_shaping_does_not_mutate_the_fetched_records_or_depend_on_order(
+    markets_service: MarketsService,
+) -> None:
+    markets = [
+        balancing._IMBALANCE,
+        balancing._AFRR_ENERGY,
+        balancing._DIRECTION,
+        balancing._MFRR_MARGINAL,
+    ]
+    with markets_service.client() as client:
+        records, index, zones = _markets._fetch(markets, DAY, None, None, False, client)
+        before = copy.deepcopy(records)
+        first = [_markets._shape(m, records, index, zones, False) for m in markets]
+        second = [
+            _markets._shape(m, records, index, zones, False) for m in reversed(markets)
+        ]
+
+    assert records == before
+    for a, b in zip(first, reversed(second), strict=True):
+        assert_frame_equal(a, b)

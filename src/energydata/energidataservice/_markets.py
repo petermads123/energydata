@@ -16,7 +16,7 @@ from energydata.utils.frames import (
 from energydata.utils.periods import TimeLike, resolve_period
 from energydata.utils.zones import BIDDING_ZONES, BiddingZone, normalize_bidding_zones
 
-from .client import EnergiDataServiceClient
+from .client import EnergiDataServiceClient, Record
 
 AREA = "PriceArea"
 _KEY = "_key"
@@ -57,27 +57,58 @@ class _Market:
     block_hours: int | None = None
 
 
-def _get(
-    market: _Market,
+_SHARED = (
+    "dataset",
+    "time_field",
+    "resolution",
+    "zoned",
+    "area",
+    "extra_filters",
+    "block_hours",
+)
+
+
+def _check_compatible(markets: Sequence[_Market]) -> None:
+    """Raise `ValueError` unless the markets can share one fetch."""
+    if not markets:
+        raise ValueError("at least one market is needed")
+    first = markets[0]
+    for other in markets[1:]:
+        for name in _SHARED:
+            if getattr(first, name) != getattr(other, name):
+                raise ValueError(
+                    f"markets differ in {name}: "
+                    f"{getattr(first, name)!r} and {getattr(other, name)!r}"
+                )
+
+
+def _fetch(
+    markets: Sequence[_Market],
     start: TimeLike,
     end: TimeLike | None,
     bidding_zones: BiddingZone | Sequence[BiddingZone] | None,
     include_volumes: bool,
     client: EnergiDataServiceClient | None,
-) -> pd.DataFrame:
-    """Fetch one market's records and shape them into its frame.
+) -> tuple[list[Record], pd.DatetimeIndex, tuple[BiddingZone, ...]]:
+    """Fetch the records several compatible markets need, in one fetch_dataset call.
 
     Args:
-        market: The market to read.
+        markets: Markets that share dataset, time field, resolution, zoning
+            and filters.
         start: First moment of the period, as for `resolve_period`.
         end: First moment after the period, or `None`.
-        bidding_zones: The zones, for a zoned market; ignored otherwise.
-        include_volumes: Whether to add the market's volume columns.
+        bidding_zones: The zones, for zoned markets; ignored otherwise.
+        include_volumes: Whether the volume fields are requested too.
         client: A client to fetch with; `None` creates one and closes it.
 
     Returns:
-        The frame, indexed by every slot (or block start) of the period.
+        The records, the output index and the normalised zones.
+
+    Raises:
+        ValueError: If `markets` is empty or the markets cannot share a fetch.
     """
+    _check_compatible(markets)
+    market = markets[0]
     zones: tuple[BiddingZone, ...] = ()
     if market.zoned:
         zones = normalize_bidding_zones(
@@ -85,12 +116,21 @@ def _get(
         )
     index, first, last = _period(market, start, end)
 
-    columns = dict(market.fields)
-    if include_volumes:
-        columns.update(market.volume_fields)
-    sources = list(dict.fromkeys(columns.values()))
+    source_names: list[str] = []
+    for each in markets:
+        columns = dict(each.fields)
+        if include_volumes:
+            columns.update(each.volume_fields)
+        source_names.extend(columns.values())
+    sources = list(dict.fromkeys(source_names))
     filters: dict[str, Sequence[str]] = dict(market.extra_filters)
-    gates = list(dict.fromkeys(market.activation_fields.values()))
+    gates = [
+        gate
+        for gate in dict.fromkeys(
+            g for each in markets for g in each.activation_fields.values()
+        )
+        if gate not in sources
+    ]
     requested = [market.time_field, *sources, *gates]
     if market.zoned:
         filters[AREA] = list(zones)
@@ -115,6 +155,22 @@ def _get(
     finally:
         if owned:
             active.close()
+    return records, index, zones
+
+
+def _shape(
+    market: _Market,
+    records: Sequence[Mapping[str, object]],
+    index: pd.DatetimeIndex,
+    zones: tuple[BiddingZone, ...],
+    include_volumes: bool,
+) -> pd.DataFrame:
+    """Shape one market's frame from fetched records; never mutates `records`."""
+    columns = dict(market.fields)
+    if include_volumes:
+        columns.update(market.volume_fields)
+    sources = list(dict.fromkeys(columns.values()))
+    gates = list(dict.fromkeys(market.activation_fields.values()))
 
     if market.zoned:
         wide = {
@@ -151,6 +207,50 @@ def _get(
         single = conform(wide_one, index, [key])
         singles.append(single.rename(columns={key: name}))
     return pd.concat(singles, axis=1)
+
+
+def _get(
+    market: _Market,
+    start: TimeLike,
+    end: TimeLike | None,
+    bidding_zones: BiddingZone | Sequence[BiddingZone] | None,
+    include_volumes: bool,
+    client: EnergiDataServiceClient | None,
+) -> pd.DataFrame:
+    """Fetch one market's records and shape them into its frame.
+
+    Args:
+        market: The market to read.
+        start: First moment of the period, as for `resolve_period`.
+        end: First moment after the period, or `None`.
+        bidding_zones: The zones, for a zoned market; ignored otherwise.
+        include_volumes: Whether to add the market's volume columns.
+        client: A client to fetch with; `None` creates one and closes it.
+
+    Returns:
+        The frame, indexed by every slot (or block start) of the period.
+    """
+    records, index, zones = _fetch(
+        [market], start, end, bidding_zones, include_volumes, client
+    )
+    return _shape(market, records, index, zones, include_volumes)
+
+
+def _get_many(
+    markets: Sequence[_Market],
+    start: TimeLike,
+    end: TimeLike | None,
+    bidding_zones: BiddingZone | Sequence[BiddingZone] | None,
+    include_volumes: bool,
+    client: EnergiDataServiceClient | None,
+) -> tuple[pd.DataFrame, ...]:
+    """Fetch once for several compatible markets and shape each, in the order given."""
+    records, index, zones = _fetch(
+        markets, start, end, bidding_zones, include_volumes, client
+    )
+    return tuple(
+        _shape(market, records, index, zones, include_volumes) for market in markets
+    )
 
 
 def _period(

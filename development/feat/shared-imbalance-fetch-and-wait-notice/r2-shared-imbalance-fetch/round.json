@@ -3,11 +3,20 @@
   "round": 2,
   "name": "Shared ImbalancePrice fetch",
   "branch": "feat/shared-imbalance-fetch-and-wait-notice--r2",
-  "status": "running",
-  "step": 1,
-  "steps": ["Conceptualize", "Plan", "Implement", "Verify", "Test design",
-            "Write tests", "Run tests", "Concept check", "Close"],
+  "status": "done",
+  "step": 9,
+  "steps": [
+    "Conceptualize",
+    "Plan",
+    "Implement",
+    "Verify",
+    "Test design",
+    "Write tests",
+    "Run tests",
+    "Concept check",
+    "Close"
+  ],
   "attempt": 0,
   "question": "",
-  "note": "starting"
+  "note": "merged"
 }
