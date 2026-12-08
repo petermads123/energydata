@@ -4,7 +4,7 @@
   "name": "Shared ImbalancePrice fetch",
   "branch": "feat/shared-imbalance-fetch-and-wait-notice--r2",
   "status": "running",
-  "step": 2,
+  "step": 3,
   "steps": [
     "Conceptualize",
     "Plan",
@@ -18,5 +18,5 @@
   ],
   "attempt": 0,
   "question": "",
-  "note": "concept written: get_imbalance_market_prices + ImbalanceMarketPrices, _get split into fetch and shape, 9 ACs"
+  "note": "plan written: _fetch/_shape/_get_many split, ImbalanceMarketPrices + get_imbalance_market_prices, 14 test intents mapped to AC1-AC9"
 }
