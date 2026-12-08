@@ -4,10 +4,19 @@
   "name": "Wait callback",
   "branch": "feat/shared-imbalance-fetch-and-wait-notice--r1",
   "status": "running",
-  "step": 1,
-  "steps": ["Conceptualize", "Plan", "Implement", "Verify", "Test design",
-            "Write tests", "Run tests", "Concept check", "Close"],
+  "step": 2,
+  "steps": [
+    "Conceptualize",
+    "Plan",
+    "Implement",
+    "Verify",
+    "Test design",
+    "Write tests",
+    "Run tests",
+    "Concept check",
+    "Close"
+  ],
   "attempt": 0,
   "question": "",
-  "note": "starting"
+  "note": "Concept written: on_wait(seconds, holdoff) on both retry wrappers and the four clients, AC1-AC11"
 }
