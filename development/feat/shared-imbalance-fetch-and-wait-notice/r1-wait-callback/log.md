@@ -321,3 +321,5 @@ Review units:
 1. Retry wrappers: `WaitFn`, `request_with_retry` and `async_request_with_retry` (`on_wait`) in `utils.retry`.
 2. `ApiClient` and the `utils` re-export.
 3. The three source clients.
+
+Review finding (minor, `retry.py`: `_retry_delay` unused): accepted. No test imports it, so the thin wrapper is removed; the wrappers call `_retry_wait` directly. ruff, ruff format, mypy clean; `retry.main()` runs; retry and api_client suites pass. (The earlier plan line "keep `_retry_delay`" is superseded.)

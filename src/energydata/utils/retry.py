@@ -277,16 +277,6 @@ def _retry_wait(
     return backoff_delay(attempt, policy), False
 
 
-def _retry_delay(
-    attempt: int,
-    policy: RetryPolicy,
-    response: httpx.Response | None,
-    exception: Exception | None,
-) -> float:
-    """Seconds to wait after a retryable outcome; see `_retry_wait`."""
-    return _retry_wait(attempt, policy, response, exception)[0]
-
-
 def _notify_wait(on_wait: WaitFn | None, delay: float, holdoff: bool) -> None:
     """Tell `on_wait` about a wait; a failing callback never fails the request."""
     if on_wait is None:
