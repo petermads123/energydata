@@ -158,7 +158,11 @@ Body:
 ```python
 imbalance, afrr_energy, direction, mfrr_marginal = _get_many(
     (_IMBALANCE, _AFRR_ENERGY, _DIRECTION, _MFRR_MARGINAL),
-    start, end, bidding_zones, False, client,
+    start,
+    end,
+    bidding_zones,
+    False,
+    client,
 )
 return ImbalanceMarketPrices(
     imbalance=imbalance,
@@ -340,3 +344,15 @@ markets fail loudly (T14), fixture coverage (`_full_quarter`, T3/T5/T11).
   private `_get_many`; no public change. Docs: `.claude/rules/structure-energidataservice.md`
   (market function count, balancing table), `STRUCTURE.md` subpackage line, README endpoint
   table.
+
+## 3. Implement
+
+Implemented as planned, no deviations.
+
+### Changes
+
+- `energidataservice/_markets.py` (private only): `_get` split into `_fetch(markets: Sequence[_Market], start, end, bidding_zones, include_volumes, client) -> tuple[list[Record], pd.DatetimeIndex, tuple[BiddingZone, ...]]` (validates compatibility via `_check_compatible`, one `fetch_dataset`) and `_shape(market, records, index, zones, include_volumes) -> pd.DataFrame`; `_get` unchanged in signature, now `_fetch` + `_shape`; new `_get_many(markets, start, end, bidding_zones, include_volumes, client) -> tuple[pd.DataFrame, ...]`.
+- `energidataservice/balancing.py`: new `class ImbalanceMarketPrices` (frozen dataclass, `eq=False`: `imbalance`, `afrr_energy`, `direction`, `mfrr_marginal`, each `pd.DataFrame`) and `get_imbalance_market_prices(start: TimeLike, end: TimeLike | None = None, bidding_zones: BiddingZone | Sequence[BiddingZone] = BIDDING_ZONES, *, client: EnergiDataServiceClient | None = None) -> ImbalanceMarketPrices` (one *ImbalancePrice* request per window); `main()` gains a case.
+- `energidataservice/__init__.py`: re-exports both.
+
+Checks: ruff, mypy clean; existing balancing/reserves/day_ahead tests (375) pass unchanged.

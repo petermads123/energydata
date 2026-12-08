@@ -1,8 +1,10 @@
 """Energi Data Service: Energinet's open energy data API."""
 
 from .balancing import (
+    ImbalanceMarketPrices,
     get_afrr_energy_prices,
     get_imbalance_direction,
+    get_imbalance_market_prices,
     get_imbalance_prices,
     get_mfrr_energy_prices,
     get_mfrr_marginal_prices,
