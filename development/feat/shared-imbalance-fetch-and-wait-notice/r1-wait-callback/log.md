@@ -86,3 +86,218 @@ server asked for it (`holdoff=True`: `holdoff_reader` or `Retry-After`) or it is
   (a decorator would hide `__kwdefaults__`).
 - `EloverblikClient` substitutes `DEFAULT_POLICY` for `None`; `on_wait` is separate from the policy,
   so it must still be forwarded there.
+
+## 2. Plan
+
+### Modules
+
+| File | Change |
+|---|---|
+| `src/energydata/utils/retry.py` | New public type alias `WaitFn`; private `_retry_wait` returning `(delay, holdoff)`; `_retry_delay` kept as a thin wrapper over it (same values, same raises); private `_notify_wait` that calls the callback and swallows `Exception`; both wrappers gain keyword-only `on_wait`, called just before the sleep; `main()` shows the callback. |
+| `src/energydata/utils/__init__.py` | Re-export `WaitFn` beside `HoldoffFn`. |
+| `src/energydata/utils/api_client.py` | `ApiClient.__init__` gains keyword-only `on_wait`, stored as `self._on_wait`; `request_response` forwards `on_wait=self._on_wait` (never `sleep=`); `main()` shows the callback offline. |
+| `src/energydata/energidataservice/client.py` | `EnergiDataServiceClient.__init__` gains keyword-only `on_wait`, passed to `super().__init__`. |
+| `src/energydata/minstroem/client.py` | `MinStroemClient.__init__` likewise. |
+| `src/energydata/eloverblik/client.py` | `EloverblikClient.__init__` likewise (separate from the `DEFAULT_POLICY` substitution). |
+| `tests/test_retry.py`, `tests/test_api_client.py`, `tests/test_energidataservice_client.py`, `tests/test_minstroem_client.py`, `tests/test_eloverblik_client.py` | New tests only; no existing test is edited. |
+
+### Signatures (binding)
+
+```python
+# utils/retry.py
+type WaitFn = Callable[[float, bool], None]
+"""Called with (seconds, holdoff) just before a retry wait; holdoff=True when the
+server asked for the wait (holdoff_reader or Retry-After), False for the client's
+own backoff."""
+
+def request_with_retry(
+    method: str,
+    url: str,
+    *,
+    client: httpx.Client | None = None,
+    policy: RetryPolicy | None = None,
+    params: Mapping[str, str | int | float] | None = None,
+    headers: Mapping[str, str] | None = None,
+    content: bytes | None = None,
+    json: object = None,
+    timeout: float | None = None,
+    sleep: Callable[[float], None] = time.sleep,
+    on_wait: WaitFn | None = None,
+) -> httpx.Response
+# Raises: RetriesExhaustedError, HoldoffTooLongError, httpx.HTTPStatusError (unchanged).
+# on_wait: called once per wait, before sleep(delay), with (delay, holdoff); an
+# Exception it raises is swallowed (BaseException is not).
+
+async def async_request_with_retry(
+    method: str,
+    url: str,
+    *,
+    client: httpx.AsyncClient | None = None,
+    policy: RetryPolicy | None = None,
+    params: Mapping[str, str | int | float] | None = None,
+    headers: Mapping[str, str] | None = None,
+    content: bytes | None = None,
+    json: object = None,
+    timeout: float | None = None,
+    sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    on_wait: WaitFn | None = None,
+) -> httpx.Response
+# Same raises; on_wait called synchronously (not awaited) before `await sleep(delay)`.
+# `sleep` stays keyword-only with default asyncio.sleep; no decorator on the function.
+
+# private
+def _retry_wait(attempt: int, policy: RetryPolicy, response: httpx.Response | None,
+                exception: Exception | None) -> tuple[float, bool]
+    # body of today's _retry_delay; returns (holdoff, True) on the holdoff branch,
+    # (backoff_delay(attempt, policy), False) otherwise; raises exactly as today.
+def _retry_delay(...same params...) -> float   # return _retry_wait(...)[0]; kept, unused by the wrappers
+def _notify_wait(on_wait: WaitFn | None, delay: float, holdoff: bool) -> None
+    # no-op for None; try: on_wait(delay, holdoff) except Exception: pass (with a reason comment)
+
+# utils/api_client.py
+class ApiClient:
+    def __init__(
+        self,
+        base_url: str,
+        *,
+        policy: RetryPolicy | None = None,
+        timeout: float = DEFAULT_TIMEOUT,
+        max_concurrency: int = 4,
+        headers: Mapping[str, str] | None = None,
+        transport: httpx.AsyncBaseTransport | None = None,
+        on_wait: WaitFn | None = None,
+    ) -> None
+    # Raises: ValueError as today. Docstring for on_wait: called with (seconds, holdoff)
+    # before every retry wait of every request; runs on the client's loop thread, so it
+    # must not block and must not call run() or close(); may be called for several
+    # requests at once when max_concurrency > 1, with nothing identifying the request;
+    # an Exception it raises is ignored.
+
+# energidataservice/client.py
+EnergiDataServiceClient.__init__(self, *, policy: RetryPolicy | None = None,
+    timeout: float = DEFAULT_TIMEOUT, max_concurrency: int = 4,
+    max_span: timedelta = timedelta(days=31),
+    transport: httpx.AsyncBaseTransport | None = None,
+    on_wait: WaitFn | None = None) -> None          # Raises unchanged
+# minstroem/client.py
+MinStroemClient.__init__(self, api_key: str | None = None, *, policy: RetryPolicy | None = None,
+    timeout: float = DEFAULT_TIMEOUT, max_concurrency: int = 2,
+    transport: httpx.AsyncBaseTransport | None = None,
+    on_wait: WaitFn | None = None) -> None          # Raises unchanged
+# eloverblik/client.py
+EloverblikClient.__init__(self, refresh_token: str | None = None, *, policy: RetryPolicy | None = None,
+    timeout: float = DEFAULT_TIMEOUT, max_concurrency: int = 2,
+    transport: httpx.AsyncBaseTransport | None = None,
+    on_wait: WaitFn | None = None) -> None          # Raises unchanged
+```
+
+`on_wait` is always the last parameter and keyword-only, so no existing positional or keyword call changes
+meaning. Each subclass docstring gains one `on_wait` line pointing at `ApiClient`.
+
+### Implementation guide
+
+1. `retry.py`: add `WaitFn` after `HoldoffFn`. Rename the body of `_retry_delay` into `_retry_wait`
+   returning `(delay, holdoff)`; redefine `_retry_delay` as `return _retry_wait(...)[0]`. Check: existing
+   `tests/test_retry.py` passes.
+2. `retry.py`: add `_notify_wait`. Catch `Exception` only; the `except` body needs a comment and a
+   `pass`/`return` acceptable to Ruff (if Ruff flags `S110`/`BLE001`, use the specific `noqa` with a reason,
+   e.g. `# noqa: BLE001 - a notice must never fail a request`). Check: `ruff check`.
+3. `request_with_retry`: add `on_wait` last; replace both `_retry_delay` calls with
+   `delay, holdoff = _retry_wait(...)`; before `sleep(delay)` call `_notify_wait(on_wait, delay, holdoff)`.
+   Docstring `Args:` gains `on_wait`. Same for `async_request_with_retry` (call before `await sleep(delay)`).
+   Check: `inspect.signature(...).parameters["sleep"]` still keyword-only with its default.
+4. `retry.main()`: add a short case with a list-appending callback (`waits = []`,
+   `on_wait=lambda s, h: waits.append((s, h))` bound to a named function per the showcase form), printing
+   `waits` for the Retry-After case (holdoff True) and for a 503 without the header (holdoff False).
+5. `utils/__init__.py`: import and re-export `WaitFn` (and in `__all__` if present).
+6. `api_client.py`: import `WaitFn`; add `on_wait`, store `self._on_wait`, pass `on_wait=self._on_wait`
+   in `request_response`. Docstring as above. `main()`: one extra case, a transport answering 503 with
+   `Retry-After: 0` once then 200, with a client built with `on_wait=` a named function appending to a list;
+   print the recorded waits.
+7. The three subclasses: add `on_wait` to the signature, the docstring and the `super().__init__` call.
+8. Run `ruff check .`, `ruff format --check .`, `mypy`, then `pytest tests/test_retry.py
+   tests/test_api_client.py tests/test_energidataservice_client.py tests/test_minstroem_client.py
+   tests/test_eloverblik_client.py`; run `python -m energydata.utils.retry` and
+   `python -m energydata.utils.api_client`.
+
+### Test intents
+
+Through clients, use `Retry-After: 0` (or `FAST`/`INSTANT` policies) so nothing sleeps for real; record
+calls in a list (append is thread-safe) and read it after `run` returns.
+
+`request_with_retry` (tests/test_retry.py)
+- T1 (AC1): 503 `Retry-After: 7` then 200; one event log shared by `on_wait` and `sleep` shows
+  `[("wait", 7.0, True), ("sleep", 7.0)]`; returns the 200.
+- T2 (AC2): 503 without header then 200 -> one call `(d, False)` with `d` equal to the slept value; a
+  `ConnectTimeout`/`ConnectError` then 200 -> same with `False`; a `holdoff_reader` returning 2.5 ->
+  `(2.5, True)`; a reader returning `None` with `Retry-After: 3` -> `(3.0, True)`; `Retry-After` that is a
+  past HTTP date -> `(0.0, True)`.
+- T3 (AC4): two failures (one hold-off, one backoff) then 200 -> two calls in order, values equal to the two
+  sleeps; parametrise first-try 200, a 404 (raises `HTTPStatusError`), and `max_attempts=1`/exhaustion
+  (`max_attempts=3`, three 503s -> exactly two calls, as many as sleeps) -> no call beyond the sleeps.
+- T4 (AC5): `Retry-After: 1000` over `max_holdoff=300` -> `HoldoffTooLongError`, no call, no sleep; and
+  after one accepted wait, a refused second one -> exactly one call.
+- T5 (AC6): callback raising `RuntimeError` (also `ValueError`) -> same response and same sleeps as
+  without the callback; a callback raising `KeyboardInterrupt` propagates (only `Exception` swallowed).
+- T6 (AC9): `on_wait=None` explicit equals omitted; `request_with_retry` without it keeps every existing
+  test green (no edit to them).
+
+`async_request_with_retry` (tests/test_retry.py)
+- T7 (AC3): the T1, T2, T3, T4, T5 cases parametrised over the async wrapper with an async `sleep` that logs;
+  sync/async parity: the same scripted transport gives the same `(seconds, holdoff)` lists.
+- T8 (AC10): `inspect.signature` — `sleep` and `on_wait` are `KEYWORD_ONLY`, defaults `asyncio.sleep` and
+  `None`; `__kwdefaults__["sleep"] is asyncio.sleep` and `__kwdefaults__["on_wait"] is None`; the same for
+  `request_with_retry` with `time.sleep`; the function is not wrapped (`not hasattr(..., "__wrapped__")`).
+
+`ApiClient` (tests/test_api_client.py)
+- T9 (AC7): `on_wait=cb`, 503 then 200 with `FAST` -> one call `(0.0, False)` and the parsed 200; 503 with
+  `Retry-After: 0` -> `(0.0, True)`; no call for a first-try 200 or a 400.
+- T10 (AC7, AC10): spy on `async_request_with_retry` as imported in `api_client` (monkeypatch the name) to
+  show the call carries `on_wait` and no `sleep` key; with `monkeypatch.setitem(async_request_with_retry.__kwdefaults__, "sleep", fake)`
+  a client request with `Retry-After: 5` records `fake(5.0)` and `cb(5.0, True)` without sleeping.
+- T11 (AC6): a raising callback through the client: the request returns the 200, the client stays open and
+  usable for a second request; with `max_concurrency=2` and two concurrent `request`s via `run`, each
+  retried once, a raising callback fails neither and the other still returns (no sibling cancellation).
+- T12 (AC9): `ApiClient("u", None)`-style positional `on_wait` is a `TypeError`
+  (`ApiClient("https://x", FAST)` raises); omitted equals `None`.
+
+Subclasses (each client's test file)
+- T13 (AC8, AC9): `EnergiDataServiceClient(policy=FAST, max_concurrency=1, on_wait=cb, transport=...)`
+  with a 503-then-200 answer through `get_dataset`/`fetch_dataset` -> one callback call; 
+  `EnergiDataServiceClient(policy=..., max_concurrency=1)` still constructs and works; `on_wait`
+  keyword-only and defaulting to `None` (`inspect.signature`).
+- T14 (AC8): `MinStroemClient("k", policy=..., on_wait=cb, transport=...)` with a retried endpoint call
+  (503 then 200) -> one call; signature check as T13.
+- T15 (AC8): `EloverblikClient(token, policy=INSTANT, on_wait=cb, transport=...)`: a 503 then 200 on a
+  data request -> one call; with `policy=None` (DEFAULT_POLICY) and `Retry-After: 0` -> `(0.0, True)`, so
+  the callback is forwarded even when the policy is substituted; a 401 refresh (not a sleep) makes no call.
+  Signature check as T13.
+- T16 (AC9): the existing tests in the five files run unmodified.
+
+Showcases
+- T17: `main()` of `retry` and `api_client` run offline and print the recorded waits (existing "main runs"
+  tests stay green; one new assertion that the printed output names the waits is optional, not required).
+
+### Criteria map
+
+| AC | Steps | Tests |
+|---|---|---|
+| AC1 | 1, 3 | T1 |
+| AC2 | 1, 3 | T2 |
+| AC3 | 1, 3 | T7 |
+| AC4 | 3 | T3, T7, T9 |
+| AC5 | 1 (raise before any notify), 3 | T4, T7 |
+| AC6 | 2, 3 | T5, T7, T11 |
+| AC7 | 6 | T9, T10 |
+| AC8 | 7 | T13, T14, T15 |
+| AC9 | 3, 6, 7 (keyword-only, last, default `None`) | T6, T12, T13-T16 |
+| AC10 | 3 (no decorator, `sleep` untouched), 6 (no `sleep=`) | T8, T10 |
+| AC11 | 2, 8 | the gate in step 8 / step 7 of the round |
+
+### Changes (for /finish)
+
+- `utils.retry`: new `WaitFn`; `request_with_retry` and `async_request_with_retry` take keyword-only
+  `on_wait: WaitFn | None = None`.
+- `utils`: re-exports `WaitFn`.
+- `ApiClient`, `EnergiDataServiceClient`, `MinStroemClient`, `EloverblikClient`: keyword-only
+  `on_wait: WaitFn | None = None` constructor argument.
