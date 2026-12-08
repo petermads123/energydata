@@ -24,4 +24,8 @@ Two additions for a consumer that downloads many price series under the service'
 `minor` (2.1.0 to 2.2.0): a new endpoint and a new optional parameter; existing callers keep
 working unchanged.
 
+## Decisions
+
+- The user said on 2026-12-08, in chat: "you can merge when everything is green". The pull request may be merged by Claude once CI is green, nothing is in conflict and no extra is critical.
+
 ## Scout findings
