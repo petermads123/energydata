@@ -2,8 +2,10 @@
 
 from .balancing import (
     get_afrr_energy_prices,
+    get_imbalance_direction,
     get_imbalance_prices,
     get_mfrr_energy_prices,
+    get_mfrr_marginal_prices,
 )
 from .client import EnergiDataServiceClient, EnergiDataServiceError, Record
 from .day_ahead import get_day_ahead_prices

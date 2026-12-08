@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "feature": "imbalance-direction-and-mfrr-marginal",
+  "title": "Imbalance direction and mFRR marginal prices",
+  "branch": "feat/imbalance-direction-and-mfrr-marginal",
+  "bump": "minor",
+  "status": "review",
+  "summary": "Two new Energi Data Service endpoints: the dominating direction and the mFRR marginal prices",
+  "current_round": 1,
+  "rounds": [
+    {
+      "n": 1,
+      "name": "Endpoints",
+      "slug": "endpoints",
+      "branch": "feat/imbalance-direction-and-mfrr-marginal",
+      "status": "merged",
+      "summary": "get_imbalance_direction and get_mfrr_marginal_prices with tests and documents"
+    }
+  ],
+  "pr": "https://github.com/petermads123/energydata/pull/12"
+}

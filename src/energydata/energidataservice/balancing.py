@@ -1,4 +1,4 @@
-"""Imbalance and balancing-energy prices for the Danish bidding zones."""
+"""Imbalance prices, the imbalance direction and balancing-energy prices per bidding zone."""
 
 from collections.abc import Sequence
 from datetime import timedelta
@@ -32,6 +32,20 @@ _MFRR_ENERGY = _Market(
     dataset="MfrrEnergyActivationMarket",
     time_field="TimeUTC",
     fields={"up": "mFRRSAUpEUR", "down": "mFRRSADownEUR"},
+    resolution=_QUARTER,
+    zoned=True,
+)
+_DIRECTION = _Market(
+    dataset="ImbalancePrice",
+    time_field="TimeUTC",
+    fields={"direction": "DominatingDirection"},
+    resolution=_QUARTER,
+    zoned=True,
+)
+_MFRR_MARGINAL = _Market(
+    dataset="ImbalancePrice",
+    time_field="TimeUTC",
+    fields={"up": "mFRRMarginalPriceUpEUR", "down": "mFRRMarginalPriceDownEUR"},
     resolution=_QUARTER,
     zoned=True,
 )
@@ -189,6 +203,111 @@ def get_mfrr_energy_prices(
     return _get(_MFRR_ENERGY, start, end, bidding_zones, False, client)
 
 
+def get_imbalance_direction(
+    start: TimeLike,
+    end: TimeLike | None = None,
+    bidding_zones: BiddingZone | Sequence[BiddingZone] = BIDDING_ZONES,
+    *,
+    client: EnergiDataServiceClient | None = None,
+) -> pd.DataFrame:
+    """Get the dominating direction of the imbalance per bidding zone.
+
+    | Property | Value |
+    |---|---|
+    | Values | `1.0` up-regulation, `-1.0` down-regulation, `0.0` no direction |
+    | Resolution | 15 minutes |
+    | Format | wide: one float column per zone |
+    | Zones | `DK1`, `DK2` |
+    | Source dataset | *ImbalancePrice* (`TimeUTC`, `PriceArea`, `DominatingDirection`) |
+    | Data from | 2025-03-04 (first record 12:15 UTC) (earlier slots are NaN) |
+
+    The index is tz-aware `Europe/Copenhagen` and covers exactly `[start, end)`.
+    The direction is the one the imbalance price is settled in: with `1.0` the
+    imbalance price follows the upward balancing prices, with `-1.0` the
+    downward ones, and with `0.0` it is the day-ahead price. The values are as
+    published.
+    A slot with no published value is NaN, never filled from a neighbour.
+
+    Args:
+        start: First moment of the period. A date means local midnight; a
+            naive value is read as Danish local time.
+        end: First moment after the period (exclusive). `None` means the whole
+            local day when `start` is a date, or one 15-minute slot when it is
+            a timestamp.
+        bidding_zones: One zone or a sequence of them. Both by default; the
+            columns follow the order given.
+        client: A client to fetch with. `None` creates one and closes it before
+            returning; a passed client is left open.
+
+    Returns:
+        A frame indexed by every quarter-hour of the period, with one float
+        column per zone.
+
+    Raises:
+        ValueError: If `start >= end`, a timestamp is not on a 15-minute
+            boundary, a time is nonexistent or ambiguous, a string does not
+            parse, or a zone is unknown, repeated or missing.
+        EnergiDataServiceError: If the service returns an unexpected payload.
+        httpx.HTTPStatusError: If the service refuses a request.
+        RuntimeError: If a passed `client` is closed.
+    """
+    frame = _get(_DIRECTION, start, end, bidding_zones, False, client)
+    return frame.droplevel(1, axis=1)
+
+
+def get_mfrr_marginal_prices(
+    start: TimeLike,
+    end: TimeLike | None = None,
+    bidding_zones: BiddingZone | Sequence[BiddingZone] = BIDDING_ZONES,
+    *,
+    client: EnergiDataServiceClient | None = None,
+) -> pd.DataFrame:
+    """Get the mFRR marginal prices behind the imbalance price per bidding zone.
+
+    | Property | Value |
+    |---|---|
+    | Currency and unit | EUR/MWh |
+    | Resolution | 15 minutes |
+    | Format | wide: MultiIndex columns `(zone, "up" | "down")`, float |
+    | Zones | `DK1`, `DK2` |
+    | Source dataset | *ImbalancePrice* (`TimeUTC`, `PriceArea`, `mFRRMarginalPriceUpEUR`, `mFRRMarginalPriceDownEUR`) |
+    | Data from | 2025-03-04 (first record 12:15 UTC) (earlier slots are NaN) |
+
+    The index is tz-aware `Europe/Copenhagen` and covers exactly `[start, end)`.
+    `up` is the marginal price of upward mFRR activation
+    (`mFRRMarginalPriceUpEUR`) and `down` that of downward activation
+    (`mFRRMarginalPriceDownEUR`), the mFRR prices the imbalance price is
+    settled from. Both are as published: the service publishes a price in both
+    directions whether or not anything was activated. They differ from
+    `get_mfrr_energy_prices`, which holds the scheduled-activation price alone.
+    A slot with no published value is NaN, never filled from a neighbour.
+
+    Args:
+        start: First moment of the period. A date means local midnight; a
+            naive value is read as Danish local time.
+        end: First moment after the period (exclusive). `None` means the whole
+            local day when `start` is a date, or one 15-minute slot when it is
+            a timestamp.
+        bidding_zones: One zone or a sequence of them. Both by default; the
+            columns follow the order given.
+        client: A client to fetch with. `None` creates one and closes it before
+            returning; a passed client is left open.
+
+    Returns:
+        A frame indexed by every quarter-hour of the period, with columns
+        `(zone, "up")` and `(zone, "down")` for each zone.
+
+    Raises:
+        ValueError: If `start >= end`, a timestamp is not on a 15-minute
+            boundary, a time is nonexistent or ambiguous, a string does not
+            parse, or a zone is unknown, repeated or missing.
+        EnergiDataServiceError: If the service returns an unexpected payload.
+        httpx.HTTPStatusError: If the service refuses a request.
+        RuntimeError: If a passed `client` is closed.
+    """
+    return _get(_MFRR_MARGINAL, start, end, bidding_zones, False, client)
+
+
 def main() -> None:
     """Showcase this module's functionality (calls the live API)."""
     start: TimeLike = "2026-09-15"  # a date, a datetime or an ISO 8601 string
@@ -216,6 +335,21 @@ def main() -> None:
 
     print("mFRR energy, one slot")
     print(prices)
+
+    # The direction the imbalance price is settled in: 1 up, -1 down, 0 none.
+    start = "2026-09-15"
+    bidding_zones = ["DK2"]
+
+    direction = get_imbalance_direction(start, end, bidding_zones)
+
+    print("imbalance direction, DK2")
+    print(direction.tail(4))
+
+    # The mFRR marginal prices the imbalance price is settled from.
+    prices = get_mfrr_marginal_prices(start, end, bidding_zones)
+
+    print("mFRR marginal prices, DK2")
+    print(prices.tail(4))
 
 
 if __name__ == "__main__":

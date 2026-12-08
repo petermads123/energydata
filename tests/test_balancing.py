@@ -15,8 +15,10 @@ from energydata.energidataservice import (
     EnergiDataServiceError,
     _markets,
     get_afrr_energy_prices,
+    get_imbalance_direction,
     get_imbalance_prices,
     get_mfrr_energy_prices,
+    get_mfrr_marginal_prices,
 )
 from energydata.utils import BiddingZone, TimeLike
 
@@ -605,3 +607,190 @@ def test_windows_of_a_long_period_run_concurrently(
     assert len(prices) == 288
     assert len(markets_service.requests) == 3
     assert peak > 1
+
+
+# --- imbalance direction and mFRR marginal prices -------------------------------
+
+
+def _fixture_quarter(markets_service: MarketsService, zone: str) -> dict[str, Any]:
+    (record,) = [
+        r
+        for r in markets_service.data["ImbalancePrice"]
+        if r["TimeUTC"] == "2026-09-15T21:45:00" and r["PriceArea"] == zone
+    ]
+    return record
+
+
+def test_imbalance_direction_on_the_fixture_day_equals_the_records(
+    markets_service: MarketsService,
+) -> None:
+    with markets_service.client() as client:
+        direction = get_imbalance_direction(DAY, client=client)
+
+    assert direction.shape == (96, 2)
+    assert direction.columns.tolist() == ["DK1", "DK2"]
+    assert direction.index[0] == pd.Timestamp(DAY, tz=CPH)
+    assert _tz(direction) == CPH
+    assert set(direction.dtypes) == {np.dtype("float64")}
+    assert _row(direction, LAST) == [
+        float(_fixture_quarter(markets_service, zone)["DominatingDirection"])
+        for zone in ("DK1", "DK2")
+    ]
+    assert set(np.unique(direction.to_numpy())) <= {-1.0, 0.0, 1.0}
+
+
+def test_mfrr_marginal_prices_on_the_fixture_day_equal_the_records(
+    markets_service: MarketsService,
+) -> None:
+    with markets_service.client() as client:
+        prices = get_mfrr_marginal_prices(DAY, client=client)
+
+    assert prices.shape == (96, 4)
+    assert prices.columns.tolist() == COLUMNS
+    assert _tz(prices) == CPH
+    assert set(prices.dtypes) == {np.dtype("float64")}
+    expected = [
+        _fixture_quarter(markets_service, zone)[field]
+        for zone in ("DK1", "DK2")
+        for field in ("mFRRMarginalPriceUpEUR", "mFRRMarginalPriceDownEUR")
+    ]
+    assert _row(prices, LAST) == expected
+
+
+@pytest.mark.parametrize(
+    ("published", "expected"), [(1, 1.0), (-1, -1.0), (0, 0.0), (None, None)]
+)
+def test_imbalance_direction_is_as_published_and_nan_when_null(
+    published: int | None, expected: float | None
+) -> None:
+    records = [
+        _quarter("2026-09-15T21:45:00", "DK2", DominatingDirection=published),
+    ]
+    service = MarketsService({"ImbalancePrice": records})
+
+    with service.client() as client:
+        direction = get_imbalance_direction(LAST, bidding_zones="DK2", client=client)
+
+    (value,) = _row(direction, LAST)
+    if expected is None:
+        assert np.isnan(value)
+    else:
+        assert value == expected
+
+
+def test_imbalance_direction_columns_follow_the_zones_given(
+    markets_service: MarketsService,
+) -> None:
+    with markets_service.client() as client:
+        direction = get_imbalance_direction(
+            DAY, bidding_zones=["DK2", "DK1"], client=client
+        )
+        one = get_imbalance_direction(DAY, bidding_zones="DK2", client=client)
+
+    assert direction.columns.tolist() == ["DK2", "DK1"]
+    assert one.columns.tolist() == ["DK2"]
+    assert one["DK2"].equals(direction["DK2"])
+
+
+def test_mfrr_marginal_prices_are_not_masked_and_keep_zero_and_null() -> None:
+    records = [
+        _quarter(
+            "2026-09-15T21:30:00",
+            "DK2",
+            aFRRUpMW=0.0,
+            mFRRMarginalPriceUpEUR=0.0,
+            mFRRMarginalPriceDownEUR=-12.5,
+        ),
+        _quarter(
+            "2026-09-15T21:45:00",
+            "DK2",
+            mFRRMarginalPriceUpEUR=None,
+            mFRRMarginalPriceDownEUR=40.0,
+        ),
+    ]
+    service = MarketsService({"ImbalancePrice": records})
+
+    with service.client() as client:
+        prices = get_mfrr_marginal_prices(
+            f"{DAY}T23:30", "2026-09-16", bidding_zones="DK2", client=client
+        )
+
+    assert _row(prices, f"{DAY}T23:30") == [0.0, -12.5]
+    up, down = _row(prices, LAST)
+    assert np.isnan(up)
+    assert down == 40.0
+
+
+def test_mfrr_marginal_prices_differ_from_the_scheduled_activation_prices() -> None:
+    imbalance = [
+        _quarter(
+            "2026-09-15T21:45:00",
+            "DK1",
+            mFRRMarginalPriceUpEUR=300.0,
+            mFRRMarginalPriceDownEUR=20.0,
+        )
+    ]
+    scheduled = [
+        {
+            "TimeUTC": "2026-09-15T21:45:00",
+            "PriceArea": "DK1",
+            "mFRRSAUpEUR": 250.0,
+            "mFRRSADownEUR": 30.0,
+        }
+    ]
+    service = MarketsService(
+        {"ImbalancePrice": imbalance, "MfrrEnergyActivationMarket": scheduled}
+    )
+
+    with service.client() as client:
+        marginal = get_mfrr_marginal_prices(LAST, bidding_zones="DK1", client=client)
+        energy = get_mfrr_energy_prices(LAST, bidding_zones="DK1", client=client)
+
+    assert _row(marginal, LAST) == [300.0, 20.0]
+    assert _row(energy, LAST) == [250.0, 30.0]
+
+
+@pytest.mark.parametrize(
+    ("getter", "fields"),
+    [
+        (get_imbalance_direction, ["DominatingDirection"]),
+        (
+            get_mfrr_marginal_prices,
+            ["mFRRMarginalPriceUpEUR", "mFRRMarginalPriceDownEUR"],
+        ),
+    ],
+)
+def test_new_getters_request_only_their_fields_from_imbalance_price(
+    markets_service: MarketsService, getter: Getter, fields: list[str]
+) -> None:
+    with markets_service.client() as client:
+        getter(DAY, bidding_zones="DK2", client=client)
+
+    assert markets_service.datasets() == ["ImbalancePrice"]
+    params = markets_service.params()
+    assert params["columns"].split(",") == ["TimeUTC", "PriceArea", *fields]
+    assert markets_service.filters() == {"PriceArea": ["DK2"]}
+
+
+@pytest.mark.parametrize("getter", [get_imbalance_direction, get_mfrr_marginal_prices])
+def test_new_getters_are_nan_before_the_dataset_starts(getter: Getter) -> None:
+    service = MarketsService({"ImbalancePrice": []})
+
+    with service.client() as client:
+        frame = getter("2024-01-01", client=client)
+
+    assert len(frame) == 96
+    assert frame.isna().all().all()
+    assert set(frame.dtypes) == {np.dtype("float64")}
+
+
+@pytest.mark.parametrize("getter", [get_imbalance_direction, get_mfrr_marginal_prices])
+def test_new_getters_refuse_what_the_other_balancing_getters_refuse(
+    getter: Getter,
+) -> None:
+    with pytest.raises(ValueError, match="DK3"):
+        getter(DAY, bidding_zones="DK3")  # type: ignore[arg-type]  # the refusal under test
+    with pytest.raises(ValueError):
+        getter("2026-09-16", "2026-09-15")
+    with pytest.raises(ValueError):
+        getter(f"{DAY}T23:50")

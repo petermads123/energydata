@@ -3,6 +3,23 @@
 One entry per version, newest first: what changed, then the files it touched. `/finish`
 writes each entry in the commit that opens the pull request.
 
+## 2.1.0 — 2026-12-08
+
+Two new Energi Data Service endpoints, both read from the *ImbalancePrice* dataset (15
+minutes, from 2025-03-04). `get_imbalance_direction` returns the dominating direction of the
+imbalance per bidding zone, one float column per zone: `1.0` for up-regulation, `-1.0` for
+down-regulation, `0.0` for no direction, NaN where nothing is published.
+`get_mfrr_marginal_prices` returns the mFRR marginal prices the imbalance price is settled
+from, with columns `(zone, "up" | "down")` in EUR/MWh, as published and never masked. They
+differ from `get_mfrr_energy_prices`, which keeps returning the scheduled-activation price.
+No existing endpoint changes, so the bump is minor.
+
+Files:
+- `src/energydata/energidataservice/balancing.py`, `src/energydata/energidataservice/__init__.py`
+- `tests/test_balancing.py`
+- `.claude/rules/structure-energidataservice.md`, `STRUCTURE.md`, `README.md`, `DEVLOG.md`, `pyproject.toml`
+- `development/feat/imbalance-direction-and-mfrr-marginal/`
+
 ## 2.0.3 — 2026-11-20
 
 Test runs now report their progress live, as in template 0.2.4. A small pytest plugin,
