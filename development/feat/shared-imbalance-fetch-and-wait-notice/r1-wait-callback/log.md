@@ -331,3 +331,7 @@ Cases (deduplicated across the four lenses): Retry-After boundaries (0, 0.5, cap
 ## 6. Write tests
 
 Added tests to `tests/test_retry.py`, `tests/test_api_client.py`, `tests/test_energidataservice_client.py`, `tests/test_minstroem_client.py` and `tests/test_eloverblik_client.py`. No production code changed. Full suite: 3589 passed; ruff and mypy clean. No failing tests. Notes: `energydata.utils` has no `__all__`, so the re-export test checks identity only; an async `on_wait` is never awaited (pinned); `ApiClient` default-policy test uses Retry-After 0 to avoid real waiting.
+
+## 7. Run tests
+
+2026-12-08: full suite: src/energydata/utils/__init__.py re-exports names. 3589 passed, 38 deselected; ruff check, ruff format --check and mypy clean. (No .venv in checkout; tools run from PATH.)

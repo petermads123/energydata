@@ -4,7 +4,7 @@
   "name": "Wait callback",
   "branch": "feat/shared-imbalance-fetch-and-wait-notice--r1",
   "status": "running",
-  "step": 7,
+  "step": 8,
   "steps": [
     "Conceptualize",
     "Plan",
@@ -18,5 +18,5 @@
   ],
   "attempt": 0,
   "question": "",
-  "note": "wrote on_wait tests in retry, api_client and three client test files; all pass"
+  "note": "full suite: src/energydata/utils/__init__.py re-exports names; 3589 passed, ruff and mypy clean"
 }
