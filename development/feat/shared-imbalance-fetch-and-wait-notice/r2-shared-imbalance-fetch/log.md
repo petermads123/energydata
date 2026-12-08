@@ -384,3 +384,7 @@ Cases (deduplicated across the four lenses), all in `tests/test_balancing.py` se
 - `_get_many`: incompatible markets, empty list, error precedence, no client made
 - `_check_compatible` per-fact parametrised; `_shape` does not mutate records
 - on_wait callback (low) dropped: round 1's callback is out of this round's scope and duplicates round 1's tests.
+
+## 6. Write tests
+
+Added to `tests/test_balancing.py` (new section `# --- get_imbalance_market_prices ---`, helpers `_full_quarter`, `_assert_matches`): equality with the four getters (fixture day, multi-day, four zone shapes, end=None forms, DST days, repeated autumn hour, pre-2025-03-04 and straddle, aFRR gate per zone and null gate, odd values, one-zone records), request shape (ten fields, one request, k windows, max_span edges), frozen result type and re-exports, validation parity before any request, client ownership, 400/malformed/mid-period failures, purity, and private `_get_many`/`_check_compatible`/`_fetch`+`_shape` tests. Dropped: on_wait case (round 1 scope); `bidding_zones=None` refusal (the getter does not refuse None either, so it is no parity case). Full suite: 3646 passed; ruff and mypy clean. No failing tests.

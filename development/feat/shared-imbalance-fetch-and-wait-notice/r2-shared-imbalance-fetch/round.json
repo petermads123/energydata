@@ -4,7 +4,7 @@
   "name": "Shared ImbalancePrice fetch",
   "branch": "feat/shared-imbalance-fetch-and-wait-notice--r2",
   "status": "running",
-  "step": 6,
+  "step": 7,
   "steps": [
     "Conceptualize",
     "Plan",
@@ -18,5 +18,5 @@
   ],
   "attempt": 0,
   "question": "",
-  "note": "writing tests"
+  "note": "wrote ~45 tests for get_imbalance_market_prices and _markets split; all pass"
 }
