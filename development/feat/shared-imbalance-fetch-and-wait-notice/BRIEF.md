@@ -53,3 +53,24 @@ working unchanged.
   `async_request_with_retry`; a callback is stored in `ApiClient.__init__` (28-65) and
   forwarded there, with a matching keyword on `EnergiDataServiceClient.__init__`.
 - The callback runs on the client's loop thread, so it must not block.
+
+### fit
+
+- The new function belongs in `balancing.py`, beside the four getters (`:54`, `:103`, `:206`,
+  `:258`), reusing their `_Market` specs; every public fetcher is named `get_*`.
+- No public function returns several frames today. Frozen dataclasses exist (`Dso` in
+  `dsos.py`), so a frozen dataclass with four named fields is the closest to convention.
+- Re-export in `src/energydata/energidataservice/__init__.py:3-9` (no `__all__` there), the
+  result type too. Docs for `/finish`: `.claude/rules/structure-energidataservice.md` (`:18`
+  "twelve market functions", balancing table `:63-70`), `STRUCTURE.md`, the README endpoint
+  list. `MarketsService.requests` / `datasets()` in `tests/conftest.py` can assert one request.
+- Callback home, two options. A `RetryPolicy` field (`retry.py:28-45`, frozen, already holds
+  the callable `holdoff_reader`): no constructor changes, the wrappers read it from `policy`;
+  but `EloverblikClient` substitutes `DEFAULT_POLICY` (`eloverblik/client.py:129`). Or an
+  `ApiClient` constructor argument (`api_client.py:29-38`, forwarded at `:161-169`), passed
+  through by `EnergiDataServiceClient.__init__` (`energidataservice/client.py:36`, super
+  `:59-65`), `MinStroemClient.__init__` (`minstroem/client.py:81`, `:114-121`) and
+  `EloverblikClient.__init__` (`eloverblik/client.py:89`, `:127-134`), plus a keyword on both
+  wrappers (`retry.py:274`, `:350`).
+- `async_request_with_retry` has one production call site (`api_client.py:161`);
+  `request_with_retry` has none in the library.
