@@ -1,34 +1,86 @@
 # Shared ImbalancePrice fetch and a wait notice
 
-## Goal (concept so far)
+## Goal
 
 Two additions for a consumer that downloads many price series under the service's rate limit
 (`ev_frequency_support`, whose `ensure_prices` makes one request at a time and waits out
-`Retry-After` hold-offs silently):
+`Retry-After` hold-offs silently, and today downloads *ImbalancePrice* four times, once per
+series built from it):
 
-1. A new public function that fetches the *ImbalancePrice* dataset once and returns the four
-   frames built from it: imbalance prices, aFRR energy prices, imbalance direction and mFRR
-   marginal prices. Each frame is identical to what `get_imbalance_prices`,
+1. `get_imbalance_market_prices(start, end=None, bidding_zones=BIDDING_ZONES, *, client=None)`
+   in `energidataservice/balancing.py`: one request per `max_span` window to *ImbalancePrice*,
+   returning a small frozen dataclass with four frames, `imbalance`, `afrr_energy`,
+   `direction` and `mfrr_marginal`. Each frame is identical to what `get_imbalance_prices`,
    `get_afrr_energy_prices`, `get_imbalance_direction` and `get_mfrr_marginal_prices` return
-   today. Those four functions stay as they are.
-2. An optional wait callback on the client, called with the seconds before each retry sleep,
-   so a caller can show a rate-limit hold-off. Silent by default.
+   for the same arguments. Those four functions stay as they are.
+2. An optional `on_wait` callback on the clients (`ApiClient` and its three subclasses,
+   `EnergiDataServiceClient`, `MinStroemClient`, `EloverblikClient`), called just before each
+   retry sleep with the seconds and whether the server asked for the wait (a hold-off) or it
+   is the client's own backoff. Silent by default (`None`).
 
 ## Out of scope
 
-- Any change to concurrency or to the retry budget.
+- Any change to concurrency or to the retry budget (`RetryPolicy` values, `max_concurrency`).
 - Any change to the four existing balancing functions' signatures or results.
+- Printing anything from this package: the callback is the only output; the consumer decides
+  what to print.
+- `_MFRR_ENERGY` (*MfrrEnergyActivationMarket*), which is another dataset.
 
 ## Bump
 
-`minor` (2.1.0 to 2.2.0): a new endpoint and a new optional parameter; existing callers keep
+`minor` (2.1.0 to 2.2.0): a new endpoint and new optional parameters; existing callers keep
 working unchanged.
+
+## Acceptance criteria
+
+- F1. Each of the four frames of `get_imbalance_market_prices` equals
+  (`assert_frame_equal`) what the matching existing function returns for the same period and
+  zones, including a zone subset, the clock-change days and the aFRR zero-volume slots.
+- F2. A period inside one `max_span` window makes exactly one request to *ImbalancePrice*.
+- F3. The four existing functions return what they return today (their existing tests pass
+  unchanged).
+- F4. `on_wait` is called once per retry wait with the right seconds and kind (server hold-off
+  or backoff), never on a first-try success, and nothing changes when it is left out.
+- F5. A callback that raises does not fail or change the request.
+- F6. Existing calls such as `EnergiDataServiceClient(policy=..., max_concurrency=1)` keep
+  working unchanged, and `async_request_with_retry` keeps its keyword-only `sleep` with its
+  default (a downstream test suite patches `__kwdefaults__["sleep"]`).
+
+## Rounds
+
+1. **Wait callback** (`wait-callback`). `utils/retry.py`, `utils/api_client.py`, the three
+   client constructors and their tests. Depends on nothing.
+2. **Shared ImbalancePrice fetch** (`shared-imbalance-fetch`). `energidataservice/_markets.py`
+   (split `_get` into fetch and shape, reused by the existing getters),
+   `energidataservice/balancing.py`, the `__init__.py` re-export, `tests/test_balancing.py`.
+   Depends on nothing in round 1; ordered second only so the two never run in parallel.
 
 ## Decisions
 
-- The user said on 2026-12-08, in chat: "you can merge when everything is green". The pull request may be merged by Claude once CI is green, nothing is in conflict and no extra is critical.
+- The user said on 2026-12-08, in chat: "you can merge when everything is green". The pull
+  request may be merged by Claude once CI is green, nothing is in conflict and no extra is
+  critical.
+- Which waits are shown: the user chose "rate-limit hold-offs only for now". The callback
+  still reports every wait with its kind, so the consumer filters and can widen later.
+- Callback shape: a plain sync callable `on_wait(seconds: float, holdoff: bool) -> None`,
+  keyword-only constructor argument with default `None` on `ApiClient` and passed through by
+  all three subclasses; a new keyword-only `on_wait=None` on both retry wrappers, called just
+  before `sleep(delay)`. `sleep` is not touched and `ApiClient` does not pass `sleep=`.
+- The callback runs on the client's loop thread, must not block, and may be called for several
+  requests at once when `max_concurrency > 1`; both are documented in its docstring.
+- An exception raised by the callback is swallowed (F5): a notice must never fail a download.
+- Result container: a frozen dataclass with four named frame fields, re-exported from
+  `energidataservice/__init__.py` with the function. No public function returned several
+  frames before; frozen dataclasses are the package's convention for small records.
+- One `bidding_zones` argument serves all four frames.
+- Accepted difference: a malformed field, or a 400 for an unknown column, fails all four
+  frames of the shared fetch, where today it fails only the function that reads the field.
+- `_get` is split into a fetch step and a shape step so the shared function and the four
+  getters share the shaping code; the shaping is never copied.
+- Follow-up outside this repo: `ev_frequency_support` feature `feat/faster-price-download`
+  pins this feature's merged commit and uses both additions.
 
-## Scout findings
+## Building blocks and risks (from the scouts)
 
 ### building-blocks
 
