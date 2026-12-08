@@ -4,7 +4,7 @@
   "title": "Shared ImbalancePrice fetch and a wait notice",
   "branch": "feat/shared-imbalance-fetch-and-wait-notice",
   "bump": "minor",
-  "status": "rounds",
+  "status": "final",
   "summary": "Fetch ImbalancePrice once for its four series, and let a caller see each retry wait",
   "current_round": 2,
   "rounds": [
@@ -21,7 +21,7 @@
       "name": "Shared ImbalancePrice fetch",
       "slug": "shared-imbalance-fetch",
       "branch": "feat/shared-imbalance-fetch-and-wait-notice--r2",
-      "status": "running",
+      "status": "merged",
       "summary": "get_imbalance_market_prices: one request, four frames identical to the existing getters'"
     }
   ],
