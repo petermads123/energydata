@@ -13,6 +13,16 @@ for items the feature could take with it.
 Entries below dated before November 2026 come from the previous pipeline; "step 5", "step 7"
 and "step 9" refer to its ten steps and the numbered plan files under `development/`.
 
+## `feat/shared-imbalance-fetch-and-wait-notice` (2026-12-08)
+
+- **A failing `on_wait` is silent.** The retry wrappers swallow any `Exception` the callback
+  raises, so a consumer's broken notice code is never noticed. Consider a debug log or a
+  one-time warning.
+- **The four single imbalance getters still fetch separately.** `get_imbalance_prices`,
+  `get_imbalance_direction`, `get_afrr_energy_prices` and `get_mfrr_marginal_prices` each make
+  their own *ImbalancePrice* request. Point their docstrings at `get_imbalance_market_prices`
+  for callers who need several.
+
 ## `feat/shared-http-utils` round 1 (2026-10-06)
 
 - **Date windows are elapsed-time, not local-midnight.** `date_windows` steps in UTC, so a

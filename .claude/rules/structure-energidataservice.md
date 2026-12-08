@@ -15,7 +15,7 @@ paths:
 
 Energi Data Service endpoints. Every call to the service goes through
 `EnergiDataServiceClient`. `__init__.py` re-exports `EnergiDataServiceClient`,
-`EnergiDataServiceError`, `Record`, `get_day_ahead_prices`, the twelve market functions, `Dso`, `DSOS` and the five price-list functions below. Every module has a `main()`
+`EnergiDataServiceError`, `Record`, `get_day_ahead_prices`, the thirteen market functions, `ImbalanceMarketPrices`, `Dso`, `DSOS` and the five price-list functions below. Every module has a `main()`
 showcase; the ones here call the live API.
 
 ## `src/energydata/energidataservice/client.py`
@@ -25,7 +25,7 @@ showcase; the ones here call the live API.
 | `BASE_URL: str` | `"https://api.energidataservice.dk"`. |
 | `type Record = dict[str, JsonValue]` | One dataset row. |
 | `EnergiDataServiceError(Exception)` | Payload that is not a JSON object, has no `records` list, has a record that is not a JSON object, or has fewer records than its `total`. |
-| `EnergiDataServiceClient(*, policy: RetryPolicy \| None = None, timeout: float = DEFAULT_TIMEOUT, max_concurrency: int = 4, max_span: timedelta = timedelta(days=31), transport: httpx.AsyncBaseTransport \| None = None)` | `ApiClient` on `BASE_URL`. A `max_span` that is not a positive whole number of minutes, or `max_concurrency < 1`, is a `ValueError`. |
+| `EnergiDataServiceClient(*, policy: RetryPolicy \| None = None, timeout: float = DEFAULT_TIMEOUT, max_concurrency: int = 4, max_span: timedelta = timedelta(days=31), transport: httpx.AsyncBaseTransport \| None = None, on_wait: WaitFn \| None = None)` | `ApiClient` on `BASE_URL`; `on_wait` as for `ApiClient`. A `max_span` that is not a positive whole number of minutes, or `max_concurrency < 1`, is a `ValueError`. |
 | `async EnergiDataServiceClient.fetch_dataset(dataset: str, start: datetime, end: datetime, *, filters: Mapping[str, Sequence[str]] \| None = None, columns: Sequence[str] \| None = None, sort_by: str \| None = None, max_span: timedelta \| None = None) -> list[Record]` | `GET /dataset/{dataset}` per `max_span` window, gathered concurrently; params `start`/`end` (UTC `YYYY-MM-DDTHH:MM`), `timezone=UTC`, `limit=0`, `filter` (compact JSON), `columns`, `sort`. Records concatenated in window order. `max_span`, when given, replaces the client's window size for this call under the same validation. `ValueError` for a naive bound, a bound with seconds (the API takes whole minutes) or `start >= end`. Only awaitable on the client's loop. |
 | `EnergiDataServiceClient.get_dataset(dataset: str, start: datetime, end: datetime, *, filters=None, columns=None, sort_by=None, max_span=None) -> list[Record]` | The sync form, through `run`. |
 | `main() -> None` | Showcase (live API). |
@@ -67,6 +67,8 @@ All 15-minute and from 2025-03-04; EUR/MWh with columns `(zone, "up" | "down")`,
 | `get_afrr_energy_prices(...)` | *ImbalancePrice* `aFRRVWAUpEUR` / `aFRRVWADownEUR`, each NaN in a slot where its activated volume (`aFRRUpMW` / `aFRRDownMW`) is 0 (the service publishes price 0.0 there). |
 | `get_mfrr_energy_prices(...)` | *MfrrEnergyActivationMarket* `mFRRSAUpEUR` / `mFRRSADownEUR`, as published (the price exists whether or not anything was activated). |
 | `get_mfrr_marginal_prices(...)` | *ImbalancePrice* `mFRRMarginalPriceUpEUR` / `mFRRMarginalPriceDownEUR`, the mFRR prices the imbalance price is settled from, as published (never masked). |
+| `class ImbalanceMarketPrices` (frozen dataclass, `eq=False`: `imbalance`, `afrr_energy`, `direction`, `mfrr_marginal`, each `pd.DataFrame`) | The four frames of one *ImbalancePrice* fetch, each equal to what the matching getter returns. |
+| `get_imbalance_market_prices(start: TimeLike, end: TimeLike \| None = None, bidding_zones: BiddingZone \| Sequence[BiddingZone] = BIDDING_ZONES, *, client: EnergiDataServiceClient \| None = None) -> ImbalanceMarketPrices` | One request per `max_span` window to *ImbalancePrice* instead of four; a malformed field or refused request fails all four frames at once. Same arguments and errors as the single getters. |
 | `main() -> None` | Showcase (live API). |
 
 ## `src/energydata/energidataservice/reserves.py`

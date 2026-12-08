@@ -14,6 +14,7 @@ from energydata.utils.retry import (
     HoldoffTooLongError,
     RetriesExhaustedError,
     RetryPolicy,
+    WaitFn,
 )
 
 BASE_URL: str = "https://api.minstroem.app/consumer/v1"
@@ -86,6 +87,7 @@ class MinStroemClient(ApiClient):
         timeout: float = DEFAULT_TIMEOUT,
         max_concurrency: int = 2,
         transport: httpx.AsyncBaseTransport | None = None,
+        on_wait: WaitFn | None = None,
     ) -> None:
         """Create a client for `BASE_URL`.
 
@@ -97,6 +99,8 @@ class MinStroemClient(ApiClient):
             timeout: Per-request timeout in seconds.
             max_concurrency: The most requests in flight at once.
             transport: An `httpx` transport, for tests.
+            on_wait: Called with `(seconds, holdoff)` before every retry wait; see
+                `ApiClient`.
 
         Raises:
             ValueError: If `max_concurrency` is below 1.
@@ -118,6 +122,7 @@ class MinStroemClient(ApiClient):
             max_concurrency=max_concurrency,
             headers=headers,
             transport=transport,
+            on_wait=on_wait,
         )
 
     def __repr__(self) -> str:

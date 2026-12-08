@@ -68,7 +68,7 @@ STRUCTURE.md            this file
 Shared by the source subpackages; `httpx` and `pandas` are the runtime dependencies. Detail
 (signatures and rules) lives in `.claude/rules/structure-utils.md`, loaded when working in
 this subpackage. Modules: `src/energydata/utils/__init__.py` (re-exports every public name),
-`src/energydata/utils/retry.py` (retrying sync/async request wrappers),
+`src/energydata/utils/retry.py` (retrying sync/async request wrappers, with the `on_wait` notice),
 `src/energydata/utils/readers.py` (JSON/XML/CSV/ZIP body readers),
 `src/energydata/utils/chunking.py` (date-range windows, chunked and concurrent chunked
 fetch, ordered concurrent gather), `src/energydata/utils/api_client.py` (`ApiClient`, the source-agnostic client base
@@ -87,7 +87,7 @@ Modules: `src/energydata/energidataservice/__init__.py` (re-exports the public n
 `src/energydata/energidataservice/client.py` (`EnergiDataServiceClient`),
 `src/energydata/energidataservice/day_ahead.py` (`get_day_ahead_prices`),
 `src/energydata/energidataservice/_markets.py` (private shared fetch-and-shape path),
-`src/energydata/energidataservice/balancing.py` (imbalance prices and direction, aFRR and mFRR energy prices),
+`src/energydata/energidataservice/balancing.py` (imbalance prices and direction, aFRR and mFRR energy prices, and `get_imbalance_market_prices`, all four from one fetch),
 `src/energydata/energidataservice/reserves.py` (mFRR/aFRR capacity, FCR-N, FCR-D, FCR DK1, FFR
 prices), `src/energydata/energidataservice/dsos.py` (`Dso`, `DSOS`, the friendly-name DSO table) and
 `src/energydata/energidataservice/pricelist.py` (DSO and Energinet tariffs and subscriptions, electricity

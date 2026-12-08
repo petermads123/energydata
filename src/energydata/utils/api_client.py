@@ -8,7 +8,7 @@ from typing import Self
 import httpx
 
 from .readers import Format, Parsed, read_response
-from .retry import DEFAULT_TIMEOUT, RetryPolicy, async_request_with_retry
+from .retry import DEFAULT_TIMEOUT, RetryPolicy, WaitFn, async_request_with_retry
 
 
 class ApiClient:
@@ -35,6 +35,7 @@ class ApiClient:
         max_concurrency: int = 4,
         headers: Mapping[str, str] | None = None,
         transport: httpx.AsyncBaseTransport | None = None,
+        on_wait: WaitFn | None = None,
     ) -> None:
         """Create a client; no thread or connection is opened until first use.
 
@@ -47,6 +48,12 @@ class ApiClient:
             headers: Headers sent with every request.
             transport: An `httpx` transport to send through, for tests (for
                 example `httpx.MockTransport`).
+            on_wait: Called with `(seconds, holdoff)` before every retry wait of
+                every request; `holdoff` is true when the server asked for the
+                wait. It runs on the client's loop thread, so it must not block
+                and must not call `run` or `close`; with `max_concurrency` above 1
+                it may be called for several requests at once, with nothing
+                identifying the request. An `Exception` it raises is ignored.
 
         Raises:
             ValueError: If `base_url` is empty or `max_concurrency` is below 1.
@@ -63,6 +70,7 @@ class ApiClient:
         self._max_concurrency = max_concurrency
         self._headers = dict(headers) if headers is not None else None
         self._transport = transport
+        self._on_wait = on_wait
         self._lock = threading.RLock()
         self._closed = False
         self._loop: asyncio.AbstractEventLoop | None = None
@@ -166,6 +174,7 @@ class ApiClient:
                 params=params,
                 headers=headers,
                 json=json,
+                on_wait=self._on_wait,
             )
 
     def run[T](self, work: Callable[[], Awaitable[T]]) -> T:
@@ -331,6 +340,27 @@ def main() -> None:
         print(f"three requests: {len(bodies)} bodies")
         print(f"closed inside the block: {client.closed}")
     print(f"closed after the block: {client.closed}")
+
+    # on_wait reports each retry wait; here one 503 with Retry-After: 0.
+    answers = [503, 200]
+    waits: list[tuple[float, bool]] = []
+
+    def flaky(_request: httpx.Request) -> httpx.Response:
+        status = answers.pop(0)
+        return httpx.Response(status, headers={"Retry-After": "0"}, json={})
+
+    def note_wait(seconds: float, holdoff: bool) -> None:
+        waits.append((seconds, holdoff))
+
+    with ApiClient(
+        base_url, on_wait=note_wait, transport=httpx.MockTransport(flaky)
+    ) as noisy:
+
+        async def fetch_flaky() -> Parsed:
+            return await noisy.request(method, path)
+
+        noisy.run(fetch_flaky)
+    print(f"waits: {waits}")
 
 
 if __name__ == "__main__":

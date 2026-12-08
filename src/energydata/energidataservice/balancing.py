@@ -1,6 +1,7 @@
 """Imbalance prices, the imbalance direction and balancing-energy prices per bidding zone."""
 
 from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import timedelta
 
 import pandas as pd
@@ -8,7 +9,7 @@ import pandas as pd
 from energydata.utils.periods import TimeLike
 from energydata.utils.zones import BIDDING_ZONES, BiddingZone
 
-from ._markets import _get, _Market
+from ._markets import _get, _get_many, _Market
 from .client import EnergiDataServiceClient
 
 _QUARTER = timedelta(minutes=15)
@@ -49,6 +50,23 @@ _MFRR_MARGINAL = _Market(
     resolution=_QUARTER,
     zoned=True,
 )
+
+
+@dataclass(frozen=True, eq=False)
+class ImbalanceMarketPrices:
+    """The four frames built from one *ImbalancePrice* fetch.
+
+    Attributes:
+        imbalance: As `get_imbalance_prices` returns it.
+        afrr_energy: As `get_afrr_energy_prices` returns it.
+        direction: As `get_imbalance_direction` returns it.
+        mfrr_marginal: As `get_mfrr_marginal_prices` returns it.
+    """
+
+    imbalance: pd.DataFrame
+    afrr_energy: pd.DataFrame
+    direction: pd.DataFrame
+    mfrr_marginal: pd.DataFrame
 
 
 def get_imbalance_prices(
@@ -308,6 +326,70 @@ def get_mfrr_marginal_prices(
     return _get(_MFRR_MARGINAL, start, end, bidding_zones, False, client)
 
 
+def get_imbalance_market_prices(
+    start: TimeLike,
+    end: TimeLike | None = None,
+    bidding_zones: BiddingZone | Sequence[BiddingZone] = BIDDING_ZONES,
+    *,
+    client: EnergiDataServiceClient | None = None,
+) -> ImbalanceMarketPrices:
+    """Get the four *ImbalancePrice* frames per bidding zone from one fetch.
+
+    | Property | Value |
+    |---|---|
+    | Currency and unit | EUR/MWh (direction: `1.0` up, `-1.0` down, `0.0` none) |
+    | Resolution | 15 minutes |
+    | Format | wide frames per zone, as the matching getters |
+    | Zones | `DK1`, `DK2` |
+    | Source dataset | *ImbalancePrice* (`TimeUTC`, `PriceArea`, `ImbalancePriceEUR`, `aFRRVWAUpEUR`, `aFRRVWADownEUR`, `aFRRUpMW`, `aFRRDownMW`, `DominatingDirection`, `mFRRMarginalPriceUpEUR`, `mFRRMarginalPriceDownEUR`) |
+    | Data from | 2025-03-04 (first record 12:15 UTC) (earlier slots are NaN) |
+
+    Each frame equals what the matching getter returns for the same arguments:
+    `imbalance` is `get_imbalance_prices`, `afrr_energy` is
+    `get_afrr_energy_prices`, `direction` is `get_imbalance_direction` and
+    `mfrr_marginal` is `get_mfrr_marginal_prices`. One request is made per
+    `max_span` window instead of four. The accepted difference: a malformed
+    field or a refused request fails all four frames at once.
+
+    Args:
+        start: First moment of the period. A date means local midnight; a
+            naive value is read as Danish local time.
+        end: First moment after the period (exclusive). `None` means the whole
+            local day when `start` is a date, or one 15-minute slot when it is
+            a timestamp.
+        bidding_zones: One zone or a sequence of them. Both by default; the
+            columns follow the order given. Serves all four frames.
+        client: A client to fetch with. `None` creates one and closes it before
+            returning; a passed client is left open.
+
+    Returns:
+        An `ImbalanceMarketPrices` holding the four frames.
+
+    Raises:
+        ValueError: If `start >= end`, a timestamp is not on a 15-minute
+            boundary, a time is nonexistent or ambiguous, a string does not
+            parse, or a zone is unknown, repeated or missing.
+        EnergiDataServiceError: If the service returns an unexpected payload.
+        httpx.HTTPStatusError: If the service refuses a request, for any of
+            the four frames' fields.
+        RuntimeError: If a passed `client` is closed.
+    """
+    imbalance, afrr_energy, direction, mfrr_marginal = _get_many(
+        (_IMBALANCE, _AFRR_ENERGY, _DIRECTION, _MFRR_MARGINAL),
+        start,
+        end,
+        bidding_zones,
+        False,
+        client,
+    )
+    return ImbalanceMarketPrices(
+        imbalance=imbalance,
+        afrr_energy=afrr_energy,
+        direction=direction.droplevel(1, axis=1),
+        mfrr_marginal=mfrr_marginal,
+    )
+
+
 def main() -> None:
     """Showcase this module's functionality (calls the live API)."""
     start: TimeLike = "2026-09-15"  # a date, a datetime or an ISO 8601 string
@@ -350,6 +432,15 @@ def main() -> None:
 
     print("mFRR marginal prices, DK2")
     print(prices.tail(4))
+
+    # All four ImbalancePrice frames from one request.
+    frames = get_imbalance_market_prices(start, end, bidding_zones)
+
+    print("imbalance, aFRR, direction and mFRR marginal from one fetch, DK2")
+    print(frames.imbalance.tail(2))
+    print(frames.afrr_energy.tail(2))
+    print(frames.direction.tail(2))
+    print(frames.mfrr_marginal.tail(2))
 
 
 if __name__ == "__main__":
