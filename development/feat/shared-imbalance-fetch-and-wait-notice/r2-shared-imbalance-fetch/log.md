@@ -368,3 +368,19 @@ Review units:
 
 Re-run on resume: ruff format/check and mypy clean again; no reviewer findings to apply or rebut.
 Review units: (1) `_markets._check_compatible`, `_fetch`; (2) `_markets._shape`, `_get`, `_get_many`; (3) `balancing.ImbalanceMarketPrices`, `get_imbalance_market_prices`.
+
+## 5. Test design
+
+Cases (deduplicated across the four lenses), all in `tests/test_balancing.py` section `# --- get_imbalance_market_prices ---`:
+- equality of all four fields with the getters: fixture day, multi-day, zone shapes (str, reversed list, tuple), end=None forms (date 96 rows, timestamp 1 row)
+- DST days (92/100 rows, repeated-hour full record), pre-2025-03-04 period, straddle of 2025-03-04
+- aFRR zero-volume gate masks only afrr_energy, per zone; null gate volume leaves price
+- one request, ten fields, time first, PriceArea second, zone filter; k windows give k requests
+- frozen dataclass, field order, re-export, identity equality
+- invalid zones/periods raise the getters' ValueError before any request
+- client ownership (owned closed once, passed left open, closed passed raises)
+- 400 and malformed payloads, mid-period failure, owned client closed
+- purity and idempotency, non-finite/odd values, empty and one-zone records
+- `_get_many`: incompatible markets, empty list, error precedence, no client made
+- `_check_compatible` per-fact parametrised; `_shape` does not mutate records
+- on_wait callback (low) dropped: round 1's callback is out of this round's scope and duplicates round 1's tests.
