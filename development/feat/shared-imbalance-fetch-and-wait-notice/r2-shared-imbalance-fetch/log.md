@@ -365,3 +365,6 @@ Review units:
 1. Shared fetch/shape core: `_fetch`, `_shape`, `_get_many`, `_get` (`_markets.py`).
 2. Combined result: `ImbalanceMarketPrices`, `get_imbalance_market_prices` (`balancing.py`).
 3. Re-exports in `energidataservice/__init__.py`.
+
+Re-run on resume: ruff format/check and mypy clean again; no reviewer findings to apply or rebut.
+Review units: (1) `_markets._check_compatible`, `_fetch`; (2) `_markets._shape`, `_get`, `_get_many`; (3) `balancing.ImbalanceMarketPrices`, `get_imbalance_market_prices`.
