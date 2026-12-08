@@ -392,3 +392,13 @@ Added to `tests/test_balancing.py` (new section `# --- get_imbalance_market_pric
 ## 7. Run tests
 
 - 2026-12-08: full suite: src/energydata/energidataservice/__init__.py re-exports names. pytest 3646 passed, 38 deselected; ruff check, ruff format --check, mypy clean.
+
+## 8. Concept check
+
+- checker 1: pass. Implemented as agreed; shared fetch via `_get_many`; full suite, ruff, mypy clean.
+- checker 2: pass. Concept and all nine ACs met; balancing, reserves, day_ahead tests pass.
+- checker 3: pass. Code matches concept and ACs; `tests/test_balancing.py` passes.
+
+## 9. Close
+
+Merged into feat/shared-imbalance-fetch-and-wait-notice.
