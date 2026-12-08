@@ -335,3 +335,13 @@ Added tests to `tests/test_retry.py`, `tests/test_api_client.py`, `tests/test_en
 ## 7. Run tests
 
 2026-12-08: full suite: src/energydata/utils/__init__.py re-exports names. 3589 passed, 38 deselected; ruff check, ruff format --check and mypy clean. (No .venv in checkout; tools run from PATH.)
+
+## 8. Concept check
+
+- checker 1: pass. Retry wrappers notify once before each sleep, refused or exhausted waits make no callback, callback exceptions swallowed (Exception only), ApiClient and the three clients forward `on_wait`, existing behaviour unchanged. 735 tests run and pass.
+- checker 2: pass. Scope matches; `sleep` stays keyword-only; `WaitFn` re-exported; 437 tests run and pass; no out-of-scope work.
+- checker 3: pass. Concept and criteria met; hold-off errors fire before any notification; client criteria rest on passing tests; ruff and mypy clean.
+
+## 9. Close
+
+Round 1 closed and merged into feat/shared-imbalance-fetch-and-wait-notice.

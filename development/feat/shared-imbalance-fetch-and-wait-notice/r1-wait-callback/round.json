@@ -3,8 +3,8 @@
   "round": 1,
   "name": "Wait callback",
   "branch": "feat/shared-imbalance-fetch-and-wait-notice--r1",
-  "status": "running",
-  "step": 8,
+  "status": "done",
+  "step": 9,
   "steps": [
     "Conceptualize",
     "Plan",
@@ -18,5 +18,5 @@
   ],
   "attempt": 0,
   "question": "",
-  "note": "full suite: src/energydata/utils/__init__.py re-exports names; 3589 passed, ruff and mypy clean"
+  "note": "merged"
 }
