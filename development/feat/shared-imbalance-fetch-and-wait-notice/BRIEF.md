@@ -74,3 +74,48 @@ working unchanged.
   wrappers (`retry.py:274`, `:350`).
 - `async_request_with_retry` has one production call site (`api_client.py:161`);
   `request_with_retry` has none in the library.
+
+### risks
+
+- Identical frames need: the aFRR gate columns (aFRRUpMW/DownMW) in the shared request, or
+  aFRR silently loses its masking (`_markets.py:126-136`); no masking for the other three; the
+  direction frame's `.droplevel(1, axis=1)` (`balancing.py:254-255`); one `bidding_zones` for
+  all four (the zone filter goes into the request, `_markets.py:96`, and sets column order).
+  Data before 2025-03-04 is NaN by reindexing, no special case.
+- Accepted difference: one malformed field, or a 400 for an unknown column, fails all four
+  frames, where today it fails only the function that reads the field.
+- The callback runs on the client's loop thread (`api-client-loop`, `api_client.py:255`), not
+  the caller's: a blocking callback stalls every in-flight request; one that raises would
+  surface as a request failure and, under `gather_ordered`, cancel sibling windows. With
+  `max_concurrency > 1` calls interleave with no request identity. It must never close the
+  client (`api_client.py:211-214`).
+- Downstream compatibility (`ev_frequency_support` patches
+  `async_request_with_retry.__kwdefaults__` for `sleep` in its tests): keep `sleep`
+  keyword-only with its default and do not have `ApiClient` pass `sleep=`; add the callback as
+  a new keyword-only parameter with default `None`. New constructor parameters keyword-only
+  with a default, so `EnergiDataServiceClient(policy=..., max_concurrency=1)` still works.
+- No test pins signatures, `__all__` or `__kwdefaults__` here. `tests/test_retry.py` injects
+  `sleep=` and must pass unchanged. `DEVELOPMENT.md` has no entry this touches.
+
+### conventions
+
+- `tests/test_balancing.py`: sections under `# --- name ---` banners; the previous feature's
+  section starts at `:612`. Helpers `_quarter` (`:43`, a hand-built record that lacks
+  DominatingDirection and the mFRR marginal fields) and `_fixture_quarter` (`:615`). A new
+  section there holds the shared fetch; equality by `assert_frame_equal` against each existing
+  getter on the same service (zone subset, DST days, the aFRR zero-volume slot `:127-154`).
+- `MarketsService` (`tests/conftest.py:69`): `.requests` (`:107`), `.datasets()` (`:86`) prove
+  one request for a period inside `max_span`; `.params()` / `.filters()` (`:90`, `:99`) raise
+  when more than one request matches; a requested column the records lack answers 400
+  (`:139-142`), so tests use the fixture or extended records.
+- Client and retry tests: `FAST = RetryPolicy(base_delay=0.0, max_delay=0.0)`
+  (`tests/test_api_client.py:15`), `httpx.MockTransport`, 503 then 200
+  (`tests/test_api_client.py:166`); `tests/test_retry.py` uses `sleep=slept.append`.
+- Each public getter: long Google docstring with Args, Returns, Raises (`balancing.py:54-100`).
+  Every module has a `main()` showcase (`.claude/rules/python.md:30-136`): `balancing.main`
+  at `:311` (live API), a callback showcase in `api_client.main` (offline, MockTransport).
+- README (`README.md:38-52`) has one table row per endpoint; the new function needs a row or a
+  short paragraph under the table, and the callback a short note. `/finish` writes these, the
+  rules files, `STRUCTURE.md`, `DEVLOG.md` and the version.
+- The previous feature (`development/feat/imbalance-direction-and-mfrr-marginal/`) has no
+  round folders; it was one round.
