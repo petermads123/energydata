@@ -356,3 +356,12 @@ Implemented as planned, no deviations.
 - `energidataservice/__init__.py`: re-exports both.
 
 Checks: ruff, mypy clean; existing balancing/reserves/day_ahead tests (375) pass unchanged.
+
+## 4. Verify
+
+`ruff format .`, `ruff check --fix .`, `mypy`: all clean, no changes needed.
+
+Review units:
+1. Shared fetch/shape core: `_fetch`, `_shape`, `_get_many`, `_get` (`_markets.py`).
+2. Combined result: `ImbalanceMarketPrices`, `get_imbalance_market_prices` (`balancing.py`).
+3. Re-exports in `energidataservice/__init__.py`.
