@@ -25,5 +25,5 @@
       "summary": "get_imbalance_market_prices: one request, four frames identical to the existing getters'"
     }
   ],
-  "pr": ""
+  "pr": "https://github.com/petermads123/energydata/pull/13"
 }
