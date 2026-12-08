@@ -29,3 +29,27 @@ working unchanged.
 - The user said on 2026-12-08, in chat: "you can merge when everything is green". The pull request may be merged by Claude once CI is green, nothing is in conflict and no extra is critical.
 
 ## Scout findings
+
+### building-blocks
+
+- The four *ImbalancePrice* markets: `src/energydata/energidataservice/balancing.py:16-51`
+  (`_IMBALANCE`, `_AFRR_ENERGY` with `activation_fields` aFRRUpMW/aFRRDownMW, `_DIRECTION`,
+  `_MFRR_MARGINAL`). Same dataset, `TimeUTC`, quarter resolution, zoned, no extra filters.
+  `_MFRR_ENERGY` (31-37) is another dataset and not part of this.
+- `_get` (`_markets.py:60-153`) fuses fetch and shape: zones and period 81-86, requested
+  columns 88-100, fetch 102-117 (creates and closes a client when none is passed), zoned
+  shaping 119-137 (aFRR mask `price.where(volume != 0)` at 133-136). Split into a fetch step
+  and a shape step; the shared function fetches the union of columns once (time, PriceArea,
+  ImbalancePriceEUR, aFRRVWAUpEUR, aFRRVWADownEUR, aFRRUpMW, aFRRDownMW, DominatingDirection,
+  mFRRMarginalPriceUpEUR, mFRRMarginalPriceDownEUR) and shapes four times; shaping pivots only
+  the fields a market names. One index from `_period` (156-169) serves all four.
+- Signature convention: `start, end=None, bidding_zones=BIDDING_ZONES, *, client=None`
+  (`balancing.py:54-60`).
+- `_retry_delay` (`retry.py:238-271`) decides every delay for sync and async: the server
+  hold-off at 270 (`_holdoff`, 229-235: `holdoff_reader`, then `Retry-After`), else
+  `backoff_delay` at 271. It returns a bare float, so the kind is lost at the sleeps
+  (`retry.py:343` sync, `419` async); telling them apart needs it to return the kind too.
+- `ApiClient.request_response` (`api_client.py:158-169`) is the client's only caller of
+  `async_request_with_retry`; a callback is stored in `ApiClient.__init__` (28-65) and
+  forwarded there, with a matching keyword on `EnergiDataServiceClient.__init__`.
+- The callback runs on the client's loop thread, so it must not block.
