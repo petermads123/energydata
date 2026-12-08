@@ -9,7 +9,7 @@ import httpx
 from energydata.utils.api_client import ApiClient
 from energydata.utils.chunking import gather_chunked
 from energydata.utils.readers import JsonValue
-from energydata.utils.retry import DEFAULT_TIMEOUT, RetryPolicy
+from energydata.utils.retry import DEFAULT_TIMEOUT, RetryPolicy, WaitFn
 
 BASE_URL: str = "https://api.energidataservice.dk"
 _TIME_FORMAT = "%Y-%m-%dT%H:%M"
@@ -41,6 +41,7 @@ class EnergiDataServiceClient(ApiClient):
         max_concurrency: int = 4,
         max_span: timedelta = timedelta(days=31),
         transport: httpx.AsyncBaseTransport | None = None,
+        on_wait: WaitFn | None = None,
     ) -> None:
         """Create a client for `BASE_URL`.
 
@@ -50,6 +51,8 @@ class EnergiDataServiceClient(ApiClient):
             max_concurrency: The most requests in flight at once.
             max_span: The longest period a single request may ask for.
             transport: An `httpx` transport, for tests.
+            on_wait: Called with `(seconds, holdoff)` before every retry wait; see
+                `ApiClient`.
 
         Raises:
             ValueError: If `max_span` is not a positive whole number of minutes
@@ -62,6 +65,7 @@ class EnergiDataServiceClient(ApiClient):
             timeout=timeout,
             max_concurrency=max_concurrency,
             transport=transport,
+            on_wait=on_wait,
         )
         self._max_span = max_span
 

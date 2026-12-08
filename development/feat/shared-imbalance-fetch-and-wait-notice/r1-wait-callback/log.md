@@ -301,3 +301,14 @@ Showcases
 - `utils`: re-exports `WaitFn`.
 - `ApiClient`, `EnergiDataServiceClient`, `MinStroemClient`, `EloverblikClient`: keyword-only
   `on_wait: WaitFn | None = None` constructor argument.
+
+## 3. Implement
+
+Implemented per plan, no deviations. ruff, ruff format, mypy clean; the five existing suites pass unchanged (642); `main()` of `retry` and `api_client` run and print the recorded waits.
+
+### Changes
+
+- `utils.retry`: new `type WaitFn = Callable[[float, bool], None]`; `request_with_retry(..., sleep=time.sleep, on_wait: WaitFn | None = None) -> httpx.Response` and `async_request_with_retry(..., sleep=asyncio.sleep, on_wait: WaitFn | None = None) -> httpx.Response` call `on_wait(seconds, holdoff)` once before each sleep (an `Exception` from it is swallowed). Private: `_retry_wait(...) -> tuple[float, bool]`, `_retry_delay` kept as a wrapper, `_notify_wait(on_wait, delay, holdoff) -> None`.
+- `utils`: re-exports `WaitFn`.
+- `ApiClient.__init__(..., transport=None, on_wait: WaitFn | None = None) -> None`: stored and forwarded by `request_response` (never `sleep=`).
+- `EnergiDataServiceClient.__init__`, `MinStroemClient.__init__`, `EloverblikClient.__init__`: keyword-only `on_wait: WaitFn | None = None`, passed to `ApiClient`.

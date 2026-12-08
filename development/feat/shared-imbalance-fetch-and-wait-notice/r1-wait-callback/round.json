@@ -4,7 +4,7 @@
   "name": "Wait callback",
   "branch": "feat/shared-imbalance-fetch-and-wait-notice--r1",
   "status": "running",
-  "step": 3,
+  "step": 4,
   "steps": [
     "Conceptualize",
     "Plan",
@@ -18,5 +18,5 @@
   ],
   "attempt": 0,
   "question": "",
-  "note": "Plan written: WaitFn, _retry_wait/_notify_wait, on_wait on both wrappers and four clients, T1-T17 mapped to AC1-AC11"
+  "note": "on_wait implemented in retry wrappers, ApiClient and three clients; gate green"
 }

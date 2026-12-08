@@ -41,6 +41,7 @@ from .retry import (
     RetriesExhaustedError,
     RetryError,
     RetryPolicy,
+    WaitFn,
     async_request_with_retry,
     backoff_delay,
     request_with_retry,
