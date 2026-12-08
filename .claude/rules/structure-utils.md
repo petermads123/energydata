@@ -24,6 +24,7 @@ runnable as `python -m energydata.utils.<module>`.
 | `RETRY_STATUSES: frozenset[int]` | `{429, 500, 502, 503, 504}`, the retried statuses. |
 | `RETRY_EXCEPTIONS: tuple[type[Exception], ...]` | `httpx.TimeoutException`, `NetworkError`, `RemoteProtocolError`. |
 | `DEFAULT_TIMEOUT: float` | 30.0 s, for a client the wrappers create. |
+| `type WaitFn = Callable[[float, bool], None]` | Called with `(seconds, holdoff)` just before a retry wait; `holdoff` is true when the server asked for the wait, false for the client's own backoff. |
 | `type HoldoffFn = Callable[[httpx.Response], float \| None]` | Reads a holdoff in seconds from a response. |
 | `RetryPolicy(max_attempts=5, base_delay=1.0, max_delay=60.0, max_holdoff=300.0, holdoff_reader=None)` | Frozen, validated dataclass; `ValueError` naming the bad value. |
 | `RetryError(message: str, attempts: int, response: httpx.Response \| None)` | Base error; attributes `attempts`, `response`. |
@@ -31,8 +32,8 @@ runnable as `python -m energydata.utils.<module>`.
 | `HoldoffTooLongError(attempts, response, holdoff, max_holdoff)` | Server asked for more than the cap; attribute `holdoff`. |
 | `retry_after_seconds(response: httpx.Response, now: datetime \| None = None) -> float \| None` | Parse `Retry-After` (seconds or HTTP date); naive `now` is a `ValueError`. |
 | `backoff_delay(retry: int, policy: RetryPolicy, rng: random.Random \| None = None) -> float` | Equal-jitter exponential delay in `[cap/2, cap]`. |
-| `request_with_retry(method, url, *, client=None, policy=None, params=None, headers=None, content=None, json=None, timeout=None, sleep=time.sleep) -> httpx.Response` | Sync wrapper. |
-| `async_request_with_retry(method, url, *, client: httpx.AsyncClient \| None = None, policy=None, params=None, headers=None, content=None, json=None, timeout=None, sleep: Callable[[float], Awaitable[None]] = asyncio.sleep) -> httpx.Response` | Async wrapper; same behaviour as `request_with_retry`, both share one private decision function; the waits are awaited, so the event loop keeps running. |
+| `request_with_retry(method, url, *, client=None, policy=None, params=None, headers=None, content=None, json=None, timeout=None, sleep=time.sleep, on_wait: WaitFn \| None = None) -> httpx.Response` | Sync wrapper. `on_wait` is called once per wait, just before `sleep`; an `Exception` it raises is ignored. |
+| `async_request_with_retry(method, url, *, client: httpx.AsyncClient \| None = None, policy=None, params=None, headers=None, content=None, json=None, timeout=None, sleep: Callable[[float], Awaitable[None]] = asyncio.sleep, on_wait: WaitFn \| None = None) -> httpx.Response` | Async wrapper (`on_wait` is called, not awaited); same behaviour as `request_with_retry`, both share one private decision function; the waits are awaited, so the event loop keeps running. |
 | `main() -> None` | Showcase. |
 
 ## `src/energydata/utils/readers.py`
@@ -67,7 +68,7 @@ runnable as `python -m energydata.utils.<module>`.
 
 | Signature | Description |
 |---|---|
-| `ApiClient(base_url: str, *, policy: RetryPolicy \| None = None, timeout: float = DEFAULT_TIMEOUT, max_concurrency: int = 4, headers: Mapping[str, str] \| None = None, transport: httpx.AsyncBaseTransport \| None = None)` | Source-agnostic base. Owns one asyncio loop on a daemon thread, started on first use, with an `httpx.AsyncClient` and a semaphore on it. Empty `base_url` or `max_concurrency < 1` is a `ValueError`. Properties `base_url`, `max_concurrency`, `closed`. |
+| `ApiClient(base_url: str, *, policy: RetryPolicy \| None = None, timeout: float = DEFAULT_TIMEOUT, max_concurrency: int = 4, headers: Mapping[str, str] \| None = None, transport: httpx.AsyncBaseTransport \| None = None, on_wait: WaitFn \| None = None)` | Source-agnostic base. `on_wait` is passed to every request's retry loop; it runs on the loop thread, must not block or call `run`/`close`, may be called for several requests at once, and an `Exception` it raises is ignored. Owns one asyncio loop on a daemon thread, started on first use, with an `httpx.AsyncClient` and a semaphore on it. Empty `base_url` or `max_concurrency < 1` is a `ValueError`. Properties `base_url`, `max_concurrency`, `closed`. |
 | `async ApiClient.request(method: str, path: str, *, params: Mapping[str, str \| int \| float] \| None = None, fmt: Format \| None = None, headers: Mapping[str, str] \| None = None, json: object = None) -> Parsed` | One request under the semaphore through `async_request_with_retry`, parsed with `read_response`; `headers` are merged over the client's for this request, `json` is sent as the body. Subclass extension point; `RuntimeError` unless awaited on the client's own loop (inside `run`). |
 | `async ApiClient.request_response(method: str, path: str, *, params: Mapping[str, str \| int \| float] \| None = None, headers: Mapping[str, str] \| None = None, json: object = None) -> httpx.Response` | What `request` sends, under the same semaphore, retry and exceptions (all but `ParseError`), returning the response unparsed so a caller can read its status and headers; `request` is `read_response(await request_response(...), fmt)`. Same loop rule as `request`. |
 | `ApiClient.run[T](work: Callable[[], Awaitable[T]]) -> T` | Run `work()` on the client's loop and block. Safe from any thread, including one with a running loop. `RuntimeError` when closed or called from the loop thread. An interrupt cancels the work. |
@@ -111,7 +112,7 @@ The only pandas-using module besides `periods.py`. Every frame it builds has a
 
 One suite per module, written in the round's test step. No test touches the network.
 
-- `tests/test_retry.py` — every public name, driven through `httpx.MockTransport`
+- `tests/test_retry.py` — every public name (`on_wait` included: once per wait with its kind, a failing callback ignored), driven through `httpx.MockTransport`
   with an injected `sleep`. The autouse fixture in `tests/conftest.py` patches the real httpx transports to
   raise, so a test that reaches the network fails, and one test checks the guard
   itself. Also covers: backoff bounds and overflow, `Retry-After` in seconds and in

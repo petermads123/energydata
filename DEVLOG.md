@@ -3,6 +3,25 @@
 One entry per version, newest first: what changed, then the files it touched. `/finish`
 writes each entry in the commit that opens the pull request.
 
+## 2.2.0 — 2026-12-08
+
+Two additions for callers that download many price series under the service's rate limit.
+`get_imbalance_market_prices` fetches *ImbalancePrice* once per window and returns the
+imbalance prices, aFRR energy prices, dominating direction and mFRR marginal prices as an
+`ImbalanceMarketPrices`, each frame equal to its single getter's, instead of four requests.
+Every client (`EnergiDataServiceClient`, `MinStroemClient`, `EloverblikClient`, `ApiClient`)
+and both retry wrappers also take an optional `on_wait` callback, called with
+`(seconds, holdoff)` before each retry wait, so a caller can show why a download is pausing.
+Nothing existing changes, so the bump is minor.
+
+Files:
+- `src/energydata/utils/retry.py`, `src/energydata/utils/api_client.py`, `src/energydata/utils/__init__.py`
+- `src/energydata/energidataservice/_markets.py`, `balancing.py`, `client.py`, `__init__.py`
+- `src/energydata/minstroem/client.py`, `src/energydata/eloverblik/client.py`
+- `tests/test_retry.py`, `tests/test_api_client.py`, `tests/test_balancing.py`, `tests/test_energidataservice_client.py`, `tests/test_minstroem_client.py`, `tests/test_eloverblik_client.py`
+- `.claude/rules/structure-utils.md`, `structure-energidataservice.md`, `structure-minstroem.md`, `structure-eloverblik.md`, `STRUCTURE.md`, `README.md`, `DEVLOG.md`, `DEVELOPMENT.md`, `pyproject.toml`
+- `development/feat/shared-imbalance-fetch-and-wait-notice/`
+
 ## 2.1.0 — 2026-12-08
 
 Two new Energi Data Service endpoints, both read from the *ImbalancePrice* dataset (15
