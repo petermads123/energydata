@@ -15,7 +15,7 @@ paths:
 
 Energi Data Service endpoints. Every call to the service goes through
 `EnergiDataServiceClient`. `__init__.py` re-exports `EnergiDataServiceClient`,
-`EnergiDataServiceError`, `Record`, `get_day_ahead_prices`, the ten market price functions, `Dso`, `DSOS` and the five price-list functions below. Every module has a `main()`
+`EnergiDataServiceError`, `Record`, `get_day_ahead_prices`, the twelve market functions, `Dso`, `DSOS` and the five price-list functions below. Every module has a `main()`
 showcase; the ones here call the live API.
 
 ## `src/energydata/energidataservice/client.py`
@@ -57,14 +57,16 @@ per-field `conform` (unzoned). FCR DK1's 4-hour blocks are indexed with `block_i
 
 ## `src/energydata/energidataservice/balancing.py`
 
-All 15-minute, EUR/MWh, columns `(zone, "up" | "down")`, from 2025-03-04. Each takes
+All 15-minute and from 2025-03-04; EUR/MWh with columns `(zone, "up" | "down")`, except `get_imbalance_direction` (one float column per zone). Each takes
 `start: TimeLike, end: TimeLike | None = None, bidding_zones: BiddingZone | Sequence[BiddingZone] = BIDDING_ZONES, *, client: EnergiDataServiceClient | None = None` and returns `pd.DataFrame`.
 
 | Signature | Description |
 |---|---|
 | `get_imbalance_prices(...)` | *ImbalancePrice* `ImbalancePriceEUR`, repeated in `up` and `down`. |
+| `get_imbalance_direction(...)` | *ImbalancePrice* `DominatingDirection` as published: `1.0` up, `-1.0` down, `0.0` none, NaN where not published; one column per zone. |
 | `get_afrr_energy_prices(...)` | *ImbalancePrice* `aFRRVWAUpEUR` / `aFRRVWADownEUR`, each NaN in a slot where its activated volume (`aFRRUpMW` / `aFRRDownMW`) is 0 (the service publishes price 0.0 there). |
 | `get_mfrr_energy_prices(...)` | *MfrrEnergyActivationMarket* `mFRRSAUpEUR` / `mFRRSADownEUR`, as published (the price exists whether or not anything was activated). |
+| `get_mfrr_marginal_prices(...)` | *ImbalancePrice* `mFRRMarginalPriceUpEUR` / `mFRRMarginalPriceDownEUR`, the mFRR prices the imbalance price is settled from, as published (never masked). |
 | `main() -> None` | Showcase (live API). |
 
 ## `src/energydata/energidataservice/reserves.py`
