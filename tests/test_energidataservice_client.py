@@ -474,3 +474,69 @@ def test_client_main_showcase_runs_against_a_stub(
     main()
 
     assert "Elspotprices: 0 records" in capsys.readouterr().out
+
+
+# --- on_wait ---------------------------------------------------------------------
+
+
+def test_on_wait_is_forwarded_and_the_result_is_unchanged() -> None:
+    import inspect
+
+    calls = {"n": 0}
+    waits: list[tuple[float, bool]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:  # noqa: ARG001
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return httpx.Response(503)
+        return httpx.Response(200, json={"records": [{"ok": 1}]})
+
+    with EnergiDataServiceClient(
+        transport=httpx.MockTransport(handler),
+        policy=FAST,
+        max_concurrency=1,
+        on_wait=lambda s, h: waits.append((s, h)),
+    ) as client:
+        assert client.get_dataset("X", START, START + DAY) == [{"ok": 1}]
+    assert waits == [(0.0, False)]
+
+    param = inspect.signature(EnergiDataServiceClient.__init__).parameters["on_wait"]
+    assert param.kind is inspect.Parameter.KEYWORD_ONLY
+    assert param.default is None
+    args: tuple[object, ...] = (FAST, 2, DAY, print, None, None, None)
+    with pytest.raises(TypeError):
+        EnergiDataServiceClient(*args)  # type: ignore[arg-type]  # positional on_wait must fail
+
+
+def test_old_construction_without_on_wait_still_works() -> None:
+    with EnergiDataServiceClient(policy=FAST, max_concurrency=1) as client:
+        assert client.max_concurrency == 1
+
+
+def test_on_wait_that_raises_does_not_cancel_chunked_windows() -> None:
+    waits: list[tuple[float, bool]] = []
+    seen: dict[str, int] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        key = str(request.url.params.get("start"))
+        seen[key] = seen.get(key, 0) + 1
+        if seen[key] == 1:
+            return httpx.Response(503, headers={"Retry-After": "0"})
+        return httpx.Response(200, json={"records": [{"s": key}]})
+
+    def cb(seconds: float, holdoff: bool) -> None:
+        waits.append((seconds, holdoff))
+        raise RuntimeError("bug")
+
+    with EnergiDataServiceClient(
+        transport=httpx.MockTransport(handler),
+        policy=FAST,
+        max_span=DAY,
+        max_concurrency=2,
+        on_wait=cb,
+    ) as client:
+        rows = client.get_dataset("X", START, START + 2 * DAY)
+    assert len(rows) == 2
+    starts = [str(r["s"]) for r in rows]
+    assert starts == sorted(starts)
+    assert waits == [(0.0, True), (0.0, True)]

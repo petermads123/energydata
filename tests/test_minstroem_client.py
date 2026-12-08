@@ -765,3 +765,59 @@ def test_main_survives_an_address_without_a_region(
     client.main()
 
     assert "region None" in capsys.readouterr().out
+
+
+# --- on_wait ---------------------------------------------------------------------
+
+
+def _once_503(calls: list[httpx.Request]) -> Callable[[httpx.Request], httpx.Response]:
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        if len(calls) == 1:
+            return httpx.Response(503)
+        return httpx.Response(200, json={})
+
+    return handler
+
+
+def test_on_wait_reaches_the_callback_on_a_retried_call_and_keeps_the_key() -> None:
+    calls: list[httpx.Request] = []
+    waits: list[tuple[float, bool]] = []
+    with MinStroemClient(
+        "k",
+        policy=RetryPolicy(base_delay=0.0, max_delay=0.0),
+        transport=httpx.MockTransport(_once_503(calls)),
+        on_wait=lambda s, h: waits.append((s, h)),
+    ) as c:
+        c.get_json("/me/addresses")
+    assert waits == [(0.0, False)]
+    assert [r.headers["Authorization"] for r in calls] == ["Bearer k"] * 2
+
+
+def test_no_on_wait_means_no_calls_and_it_is_keyword_only() -> None:
+    import inspect
+
+    calls: list[httpx.Request] = []
+    with MinStroemClient(
+        "k",
+        policy=RetryPolicy(base_delay=0.0, max_delay=0.0),
+        transport=httpx.MockTransport(_once_503(calls)),
+    ) as c:
+        c.get_json("/me/addresses")
+    assert len(calls) == 2
+    param = inspect.signature(MinStroemClient.__init__).parameters["on_wait"]
+    assert param.kind is inspect.Parameter.KEYWORD_ONLY
+    assert param.default is None
+    with pytest.raises(TypeError):
+        MinStroemClient("k", None, 30.0, 2, None, print)  # type: ignore[misc]
+
+
+def test_a_missing_key_still_raises_with_on_wait_set(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv(API_KEY_ENV, raising=False)
+    with (
+        MinStroemClient(None, on_wait=lambda s, h: None) as c,  # noqa: ARG005
+        pytest.raises(MissingApiKeyError),
+    ):
+        c.get_json("/me/addresses")

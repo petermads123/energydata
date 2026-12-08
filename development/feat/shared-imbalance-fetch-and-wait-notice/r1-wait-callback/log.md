@@ -323,3 +323,11 @@ Review units:
 3. The three source clients.
 
 Review finding (minor, `retry.py`: `_retry_delay` unused): accepted. No test imports it, so the thin wrapper is removed; the wrappers call `_retry_wait` directly. ruff, ruff format, mypy clean; `retry.main()` runs; retry and api_client suites pass. (The earlier plan line "keep `_retry_delay`" is superseded.)
+
+## 5. Test design
+
+Cases (deduplicated across the four lenses): Retry-After boundaries (0, 0.5, cap, just over), holdoff_reader edge values, malformed and past-date Retry-After, call count equals sleep count at attempt boundaries, exceptions swallowed and BaseException/CancelledError propagating, HoldoffTooLongError without notification, sync/async parity and ordering, signatures and `__kwdefaults__`, `WaitFn` re-export, `ApiClient` forwarding (spy, patched sleep default, concurrency with a raising callback, loop thread), the three subclass clients (keyword-only, forwarded, Eloverblik `policy=None`, 401 refresh not a wait, 503 on the token endpoint one wait), chunked fetch with a raising callback, and both showcases. Dropped as duplicates: repeated signature, positional-argument and swallow cases listed by several lenses.
+
+## 6. Write tests
+
+Added tests to `tests/test_retry.py`, `tests/test_api_client.py`, `tests/test_energidataservice_client.py`, `tests/test_minstroem_client.py` and `tests/test_eloverblik_client.py`. No production code changed. Full suite: 3589 passed; ruff and mypy clean. No failing tests. Notes: `energydata.utils` has no `__all__`, so the re-export test checks identity only; an async `on_wait` is never awaited (pinned); `ApiClient` default-policy test uses Retry-After 0 to avoid real waiting.

@@ -4,7 +4,7 @@
   "name": "Wait callback",
   "branch": "feat/shared-imbalance-fetch-and-wait-notice--r1",
   "status": "running",
-  "step": 5,
+  "step": 7,
   "steps": [
     "Conceptualize",
     "Plan",
@@ -18,5 +18,5 @@
   ],
   "attempt": 0,
   "question": "",
-  "note": "verify: removed unused _retry_delay wrapper; ruff and mypy clean"
+  "note": "wrote on_wait tests in retry, api_client and three client test files; all pass"
 }

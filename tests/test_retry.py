@@ -1234,3 +1234,394 @@ def test_the_showcase_runs(capsys: pytest.CaptureFixture[str]) -> None:
     output = capsys.readouterr().out
     assert "slept: [1.0]" in output
     assert "404" in output
+
+
+# --- on_wait: the callback told before each retry wait ------------------------
+
+type Event = tuple[str, float] | tuple[str, float, bool]
+WAIT_POLICY = RetryPolicy(
+    max_attempts=5, base_delay=1.0, max_delay=60.0, max_holdoff=300.0
+)
+
+
+def run_events(
+    kind: str,
+    steps: list[Step],
+    policy: RetryPolicy | None = None,
+    *,
+    raises: BaseException | None = None,
+    on_wait: object = "log",
+) -> tuple[list[Event], httpx.Response | None, BaseException | None, int]:
+    """Run `steps`; one shared log holds ("wait", s, h) and ("sleep", s) in order.
+
+    Returns the log, the response, the error (any BaseException) and the number
+    of requests made.
+    """
+    events: list[Event] = []
+    outcome = Outcome()
+    transport = httpx.MockTransport(_script(steps, outcome))
+
+    def callback(seconds: float, holdoff: bool) -> None:
+        events.append(("wait", seconds, holdoff))
+        if raises is not None:
+            raise raises
+
+    used = callback if on_wait == "log" else on_wait
+    response: httpx.Response | None = None
+    error: BaseException | None = None
+    if kind == "sync":
+        with httpx.Client(transport=transport) as client:
+            try:
+                response = request_with_retry(
+                    "GET",
+                    URL,
+                    client=client,
+                    policy=policy,
+                    sleep=lambda s: events.append(("sleep", s)),
+                    on_wait=used,  # type: ignore[arg-type]
+                )
+            except BaseException as exc:
+                error = exc
+        return events, response, error, len(outcome.requests)
+
+    async def go() -> None:
+        nonlocal response, error
+
+        async def record(seconds: float) -> None:
+            events.append(("sleep", seconds))
+
+        async with httpx.AsyncClient(transport=transport) as client:
+            try:
+                response = await async_request_with_retry(
+                    "GET",
+                    URL,
+                    client=client,
+                    policy=policy,
+                    sleep=record,
+                    on_wait=used,  # type: ignore[arg-type]
+                )
+            except BaseException as exc:
+                error = exc
+
+    asyncio.run(go())
+    return events, response, error, len(outcome.requests)
+
+
+def waits(events: list[Event]) -> list[tuple[float, bool]]:
+    return [(e[1], e[2]) for e in events if e[0] == "wait"]  # type: ignore[misc]
+
+
+def sleeps(events: list[Event]) -> list[float]:
+    return [e[1] for e in events if e[0] == "sleep"]
+
+
+@KINDS
+def test_on_wait_holdoff_is_reported_before_the_sleep(kind: str) -> None:
+    events, response, error, _ = run_events(kind, [retry_after("7"), 200], WAIT_POLICY)
+    assert error is None
+    assert response is not None
+    assert response.status_code == 200
+    assert events == [("wait", 7.0, True), ("sleep", 7.0)]
+
+
+@KINDS
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [("0", 0.0), ("0.5", 0.5), ("300", 300.0)],
+)
+def test_on_wait_retry_after_boundaries(kind: str, value: str, expected: float) -> None:
+    events, response, error, _ = run_events(
+        kind, [retry_after(value), 200], WAIT_POLICY
+    )
+    assert error is None
+    assert response is not None
+    assert events == [("wait", expected, True), ("sleep", expected)]
+
+
+@KINDS
+def test_on_wait_retry_after_just_over_the_cap_is_refused_silently(kind: str) -> None:
+    events, response, error, _ = run_events(
+        kind, [retry_after("300.1"), 200], WAIT_POLICY
+    )
+    assert response is None
+    assert isinstance(error, HoldoffTooLongError)
+    assert events == []
+
+
+@KINDS
+def test_on_wait_backoff_and_transport_error_report_false(kind: str) -> None:
+    all_steps: list[list[Step]] = [[503, 200], [httpx.ConnectError("boom"), 200]]
+    for steps in all_steps:
+        events, response, error, _ = run_events(kind, list(steps), WAIT_POLICY)
+        assert error is None
+        assert response is not None
+        assert len(waits(events)) == 1
+        seconds, holdoff = waits(events)[0]
+        assert holdoff is False
+        assert sleeps(events) == [seconds]
+        assert events[0][0] == "wait"
+
+
+@KINDS
+@pytest.mark.parametrize("value", ["", "abc", "-5", "NaN", "soon"])
+def test_on_wait_malformed_retry_after_falls_back_to_backoff(
+    kind: str, value: str
+) -> None:
+    events, response, error, _ = run_events(
+        kind, [retry_after(value), 200], WAIT_POLICY
+    )
+    assert error is None
+    assert response is not None
+    assert len(waits(events)) == 1
+    assert waits(events)[0][1] is False
+    assert sleeps(events) == [waits(events)[0][0]]
+
+
+@KINDS
+def test_on_wait_a_past_http_date_waits_zero_as_holdoff(kind: str) -> None:
+    events, _, error, _ = run_events(
+        kind, [retry_after("Wed, 21 Oct 2015 07:28:00 GMT"), 200], WAIT_POLICY
+    )
+    assert error is None
+    assert events == [("wait", 0.0, True), ("sleep", 0.0)]
+
+
+@KINDS
+@pytest.mark.parametrize(
+    ("reader_value", "header", "expected"),
+    [(0.0, None, 0.0), (2.5, None, 2.5), (None, "3", 3.0)],
+)
+def test_on_wait_holdoff_reader_values(
+    kind: str, reader_value: float | None, header: str | None, expected: float
+) -> None:
+    policy = dataclasses.replace(WAIT_POLICY, holdoff_reader=lambda _r: reader_value)
+    step: Step = retry_after(header) if header is not None else 503
+    events, response, error, _ = run_events(kind, [step, 200], policy)
+    assert error is None
+    assert response is not None
+    assert events == [("wait", expected, True), ("sleep", expected)]
+
+
+@KINDS
+def test_on_wait_holdoff_reader_over_the_cap_is_refused_silently(kind: str) -> None:
+    policy = dataclasses.replace(WAIT_POLICY, holdoff_reader=lambda _r: 301.0)
+    events, _, error, _ = run_events(kind, [503, 200], policy)
+    assert isinstance(error, HoldoffTooLongError)
+    assert events == []
+
+
+@KINDS
+def test_on_wait_reader_none_without_header_is_backoff(kind: str) -> None:
+    policy = dataclasses.replace(WAIT_POLICY, holdoff_reader=lambda _r: None)
+    events, _, error, _ = run_events(kind, [503, 200], policy)
+    assert error is None
+    assert waits(events)[0][1] is False
+    assert sleeps(events) == [waits(events)[0][0]]
+
+
+@KINDS
+@pytest.mark.parametrize(
+    ("attempts", "steps", "expected_calls"),
+    [
+        (1, [503], 0),
+        (2, [503, 503], 1),
+        (3, [503, 503, 503], 2),
+        (5, [200], 0),
+        (5, [404], 0),
+    ],
+)
+def test_on_wait_one_call_per_actual_sleep(
+    kind: str, attempts: int, steps: list[Step], expected_calls: int
+) -> None:
+    policy = RetryPolicy(max_attempts=attempts, base_delay=1.0, max_delay=2.0)
+    events, _, error, _ = run_events(kind, list(steps), policy)
+    assert len(waits(events)) == expected_calls
+    assert len(sleeps(events)) == expected_calls
+    if steps == [404]:
+        assert isinstance(error, httpx.HTTPStatusError)
+    elif steps[0] == 503 and len(steps) >= attempts:
+        assert isinstance(error, RetriesExhaustedError)
+    else:
+        assert error is None
+
+
+@KINDS
+def test_on_wait_mixed_waits_come_in_order_with_the_slept_values(kind: str) -> None:
+    events, response, error, _ = run_events(
+        kind, [retry_after("2"), 503, 200], WAIT_POLICY
+    )
+    assert error is None
+    assert response is not None
+    assert [e[0] for e in events] == ["wait", "sleep", "wait", "sleep"]
+    assert [w[1] for w in waits(events)] == [True, False]
+    assert [w[0] for w in waits(events)] == sleeps(events)
+
+
+@KINDS
+def test_on_wait_transport_errors_every_attempt_exhaust_with_two_calls(
+    kind: str,
+) -> None:
+    policy = RetryPolicy(max_attempts=3, base_delay=1.0, max_delay=2.0)
+    events, _, error, _ = run_events(kind, [httpx.ConnectError("x")], policy)
+    assert isinstance(error, RetriesExhaustedError)
+    assert len(waits(events)) == 2
+    assert all(h is False for _, h in waits(events))
+
+
+@KINDS
+def test_on_wait_accepted_then_refused_gives_exactly_one_call(kind: str) -> None:
+    events, _, error, _ = run_events(
+        kind, [retry_after("5"), retry_after("1000")], WAIT_POLICY
+    )
+    assert isinstance(error, HoldoffTooLongError)
+    assert waits(events) == [(5.0, True)]
+    assert sleeps(events) == [5.0]
+
+
+@KINDS
+def test_on_wait_a_refused_first_holdoff_makes_no_call_and_no_sleep(kind: str) -> None:
+    events, _, error, _ = run_events(kind, [retry_after("1000"), 200], WAIT_POLICY)
+    assert isinstance(error, HoldoffTooLongError)
+    assert events == []
+
+
+@KINDS
+@pytest.mark.parametrize("exc", [RuntimeError("x"), ValueError("y"), TypeError("z")])
+def test_on_wait_exceptions_from_the_callback_are_swallowed(
+    kind: str, exc: Exception
+) -> None:
+    with_cb, response, error, _ = run_events(
+        kind, [retry_after("1"), 200], WAIT_POLICY, raises=exc
+    )
+    assert error is None
+    assert response is not None
+    assert response.status_code == 200
+    assert sleeps(with_cb) == [1.0]
+    assert waits(with_cb) == [(1.0, True)]
+
+
+@pytest.mark.parametrize("exc", [KeyboardInterrupt(), SystemExit(1)])
+def test_on_wait_base_exceptions_propagate_and_nothing_sleeps(
+    exc: BaseException,
+) -> None:
+    events, response, error, _ = run_events("sync", [503, 200], WAIT_POLICY, raises=exc)
+    assert response is None
+    assert error is exc
+    assert sleeps(events) == []
+
+
+def test_on_wait_cancelled_error_propagates_in_async() -> None:
+    events, response, error, _ = run_events(
+        "async", [503, 200], WAIT_POLICY, raises=asyncio.CancelledError()
+    )
+    assert response is None
+    assert isinstance(error, asyncio.CancelledError)
+    assert sleeps(events) == []
+
+
+def test_on_wait_non_callable_is_swallowed_as_a_type_error() -> None:
+    events, response, error, _ = run_events("sync", [503, 200], WAIT_POLICY, on_wait=42)
+    assert error is None
+    assert response is not None
+    assert len(sleeps(events)) == 1
+
+
+@KINDS
+def test_on_wait_none_is_the_same_as_omitted(kind: str) -> None:
+    events, response, error, _ = run_events(
+        kind, [retry_after("2"), 200], WAIT_POLICY, on_wait=None
+    )
+    assert error is None
+    assert response is not None
+    assert events == [("sleep", 2.0)]
+
+
+@KINDS
+def test_on_wait_is_not_called_on_first_try_success(kind: str) -> None:
+    events, _, _, _ = run_events(kind, [200], WAIT_POLICY)
+    assert events == []
+
+
+@pytest.mark.parametrize("fn", [request_with_retry, async_request_with_retry])
+def test_on_wait_and_sleep_are_keyword_only_with_their_defaults(
+    fn: Callable[..., object],
+) -> None:
+    import inspect
+    import time
+
+    params = inspect.signature(fn).parameters
+    assert params["sleep"].kind is inspect.Parameter.KEYWORD_ONLY
+    assert params["on_wait"].kind is inspect.Parameter.KEYWORD_ONLY
+    assert params["on_wait"].default is None
+    kwdefaults = fn.__kwdefaults__  # type: ignore[attr-defined]  # plain functions have it
+    assert kwdefaults is not None
+    expected = time.sleep if fn is request_with_retry else asyncio.sleep
+    assert kwdefaults["sleep"] is expected
+    assert kwdefaults["on_wait"] is None
+    assert not hasattr(fn, "__wrapped__")
+
+
+def test_on_wait_positional_use_is_a_type_error() -> None:
+    args: tuple[object, ...] = (
+        "GET",
+        URL,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        print,
+    )
+    with pytest.raises(TypeError):
+        request_with_retry(*args)  # type: ignore[arg-type]
+
+
+def test_on_wait_async_callback_is_called_as_a_plain_function() -> None:
+    import warnings
+
+    calls: list[tuple[float, bool]] = []
+
+    async def cb(seconds: float, holdoff: bool) -> None:
+        calls.append((seconds, holdoff))
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)  # un-awaited coroutine
+        events, response, error, _ = run_events(
+            "async", [retry_after("1"), 200], WAIT_POLICY, on_wait=cb
+        )
+    assert error is None
+    assert response is not None
+    assert calls == []  # the coroutine was created, never awaited
+    assert sleeps(events) == [1.0]
+
+
+def test_on_wait_sync_and_async_report_identical_waits() -> None:
+    steps: list[Step] = [retry_after("7"), httpx.ConnectError("x"), 503, 200]
+    policy = RetryPolicy(max_attempts=5, base_delay=0.0, max_delay=0.0)
+    sync_events, _, _, _ = run_events("sync", list(steps), policy)
+    async_events, _, _, _ = run_events("async", list(steps), policy)
+    assert waits(sync_events) == waits(async_events)
+    assert [h for _, h in waits(sync_events)] == [True, False, False]
+    assert [e[0] for e in async_events] == ["wait", "sleep"] * 3
+
+
+def test_wait_fn_is_reexported_from_utils() -> None:
+    import energydata.utils as utils
+    from energydata.utils import retry
+
+    assert utils.WaitFn is retry.WaitFn
+    assert utils.HoldoffFn is retry.HoldoffFn
+
+
+def test_retry_main_showcase_shows_both_kinds_of_wait(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from energydata.utils.retry import main
+
+    main()
+    out = capsys.readouterr().out
+    assert "waits: [(1.0, True)]" in out

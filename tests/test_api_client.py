@@ -760,3 +760,203 @@ def test_request_response_is_capped_by_the_same_semaphore() -> None:
         client.run(go)
 
     assert peak == 2
+
+
+# --- on_wait -------------------------------------------------------------------
+
+
+def _flaky(retry_after: str | None = None) -> Handler:
+    """A handler answering 503 once (with `Retry-After` if given), then 200."""
+    headers = {} if retry_after is None else {"Retry-After": retry_after}
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:  # noqa: ARG001
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return httpx.Response(503, headers=headers, json={})
+        return httpx.Response(200, json={"ok": 1})
+
+    return handler
+
+
+def _with_wait(
+    handler: Handler | AsyncHandler,
+    on_wait: Callable[[float, bool], None] | None,
+    *,
+    max_concurrency: int = 4,
+    policy: RetryPolicy | None = FAST,
+) -> ApiClient:
+    return ApiClient(
+        BASE,
+        transport=httpx.MockTransport(handler),
+        policy=policy,
+        max_concurrency=max_concurrency,
+        on_wait=on_wait,
+    )
+
+
+def test_on_wait_reports_backoff_and_holdoff_kinds_through_the_client() -> None:
+    plain: list[tuple[float, bool]] = []
+    with _with_wait(_flaky(), lambda s, h: plain.append((s, h))) as client:
+        assert client.run(_get(client)) == {"ok": 1}
+    assert plain == [(0.0, False)]
+
+    held: list[tuple[float, bool]] = []
+    with _with_wait(_flaky("0"), lambda s, h: held.append((s, h))) as client:
+        assert client.run(_get(client)) == {"ok": 1}
+    assert held == [(0.0, True)]
+
+
+@pytest.mark.parametrize("status", [200, 400])
+def test_on_wait_is_silent_without_a_retry(status: int) -> None:
+    calls: list[tuple[float, bool]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:  # noqa: ARG001
+        return httpx.Response(status, json={})
+
+    with _with_wait(handler, lambda s, h: calls.append((s, h))) as client:
+        if status == 200:
+            client.run(_get(client))
+        else:
+            with pytest.raises(httpx.HTTPStatusError):
+                client.run(_get(client))
+    assert calls == []
+
+
+def test_on_wait_default_is_none_and_silent() -> None:
+    with _with_wait(_flaky(), None) as client:
+        assert client.run(_get(client)) == {"ok": 1}
+    with ApiClient(
+        BASE, transport=httpx.MockTransport(_flaky("0"))
+    ) as client:  # default policy, hold-off 0: no real wait
+        assert client.run(_get(client)) == {"ok": 1}
+
+
+def test_on_wait_is_keyword_only_and_last_with_default_none() -> None:
+    import inspect
+
+    params = inspect.signature(ApiClient.__init__).parameters
+    assert params["on_wait"].kind is inspect.Parameter.KEYWORD_ONLY
+    assert params["on_wait"].default is None
+    assert list(params)[-1] == "on_wait"
+    with pytest.raises(TypeError):
+        ApiClient(BASE, FAST, 10.0, 4, None, None, print)  # type: ignore[misc]
+    with pytest.raises(ValueError, match="max_concurrency"):
+        ApiClient(BASE, max_concurrency=0, on_wait=print)
+
+
+def test_on_wait_is_forwarded_and_sleep_never_is(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from energydata.utils import api_client
+
+    seen: list[dict[str, object]] = []
+
+    async def spy(*args: object, **kwargs: object) -> httpx.Response:  # noqa: ARG001
+        seen.append(kwargs)
+        return httpx.Response(200, json={"ok": 1})
+
+    monkeypatch.setattr(api_client, "async_request_with_retry", spy)
+
+    def cb(seconds: float, holdoff: bool) -> None:  # noqa: ARG001
+        return None
+
+    with _with_wait(_ok, cb) as client:
+        client.run(_get(client))
+    with _with_wait(_ok, None) as client:
+        client.run(_get(client))
+
+    assert seen[0]["on_wait"] is cb
+    assert seen[1]["on_wait"] is None
+    assert all("sleep" not in kwargs for kwargs in seen)
+
+
+def test_patched_sleep_default_controls_the_client_and_follows_on_wait(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from energydata.utils import async_request_with_retry
+
+    log: list[tuple[str, float]] = []
+
+    async def fake(seconds: float) -> None:
+        log.append(("sleep", seconds))
+
+    kwdefaults = async_request_with_retry.__kwdefaults__
+    assert kwdefaults is not None
+    monkeypatch.setitem(kwdefaults, "sleep", fake)
+    with _with_wait(
+        _flaky("5"),
+        lambda s, h: log.append(("wait", s)) if h else None,
+    ) as client:
+        assert client.run(_get(client)) == {"ok": 1}
+    assert log == [("wait", 5.0), ("sleep", 5.0)]
+
+
+def test_a_raising_callback_does_not_cancel_siblings_or_break_the_client() -> None:
+    calls: list[tuple[float, bool]] = []
+    seen_by_path: dict[str, int] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        seen_by_path[path] = seen_by_path.get(path, 0) + 1
+        if seen_by_path[path] == 1:
+            return httpx.Response(503, headers={"Retry-After": "0"}, json={})
+        return httpx.Response(200, json={"path": path})
+
+    def cb(seconds: float, holdoff: bool) -> None:
+        calls.append((seconds, holdoff))
+        raise RuntimeError("callback bug")
+
+    with _with_wait(handler, cb, max_concurrency=2) as client:
+
+        async def two() -> list[Parsed]:
+            return list(
+                await asyncio.gather(
+                    client.request("GET", "/a"), client.request("GET", "/b")
+                )
+            )
+
+        assert client.run(two) == [{"path": "/a"}, {"path": "/b"}]
+        assert calls == [(0.0, True), (0.0, True)]
+        assert client.run(_get(client, "/c")) == {"path": "/c"}
+        assert not client.closed
+
+
+def test_a_holdoff_over_the_cap_raises_through_the_client_without_a_call() -> None:
+    from energydata.utils import HoldoffTooLongError
+
+    calls: list[tuple[float, bool]] = []
+    policy = RetryPolicy(base_delay=0.0, max_delay=0.0, max_holdoff=300.0)
+    with (
+        _with_wait(
+            _flaky("1000"),
+            lambda s, h: calls.append((s, h)),
+            policy=policy,
+        ) as client,
+        pytest.raises(HoldoffTooLongError),
+    ):
+        client.run(_get(client))
+    assert calls == []
+
+
+def test_the_callback_runs_on_the_loop_thread_and_the_client_closes_cleanly() -> None:
+    names: list[str] = []
+    client = _with_wait(
+        _flaky(),
+        lambda s, h: names.append(threading.current_thread().name),  # noqa: ARG005
+    )
+    client.run(_get(client))
+    assert names == [LOOP_THREAD]
+    assert client.run(_get(client)) == {"ok": 1}
+    client.close()
+    assert client.closed
+
+
+def test_api_client_main_showcase_shows_a_recorded_wait(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from energydata.utils.api_client import main
+
+    main()
+    assert "waits: [(0.0, True)]" in capsys.readouterr().out
