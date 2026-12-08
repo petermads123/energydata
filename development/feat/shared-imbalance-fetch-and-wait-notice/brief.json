@@ -6,14 +6,14 @@
   "bump": "minor",
   "status": "rounds",
   "summary": "Fetch ImbalancePrice once for its four series, and let a caller see each retry wait",
-  "current_round": 1,
+  "current_round": 2,
   "rounds": [
     {
       "n": 1,
       "name": "Wait callback",
       "slug": "wait-callback",
       "branch": "feat/shared-imbalance-fetch-and-wait-notice--r1",
-      "status": "running",
+      "status": "merged",
       "summary": "An optional on_wait callback on the clients, called with the seconds and kind before each retry sleep"
     },
     {
